@@ -669,7 +669,15 @@ def create_walls(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         created.append(wall)
     _join_level(level)
     doc.recompute()
-    return {"walls": [_describe(w) for w in created]}
+    warnings = [
+        f"{a.wall.Name} and {b.wall.Name} cross and overlap there; "
+        "end one of them at the other"
+        for i, a in enumerate(existing)
+        for b in existing[i + 1 :]
+        if (a.wall in created or b.wall in created)
+        and _segments_cross(a.start, a.end, b.start, b.end)
+    ]
+    return {"walls": [_describe(w) for w in created], "warnings": warnings}
 
 
 def _refuse_duplicate(axis: _Axis, other: _Axis) -> None:
@@ -1508,11 +1516,9 @@ def create_roof(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     if not 5 <= angle <= 80:
         raise BimError("angle must be between 5 and 80 degrees")
     edges = [points[(i + 1) % len(points)] - p for i, p in enumerate(points)]
-    xs, ys = [p.x for p in points], [p.y for p in points]
-    size = {"x": max(xs) - min(xs), "y": max(ys) - min(ys)}
     if kind == "hip":
         angles = [angle] * len(points)
-        runs = [min(size.values()) / 2] * len(points)
+        runs = _hip_runs(points)
     elif kind in ("gable", "shed"):
         if len(points) != 4 or any(
             abs(edges[i].dot(edges[(i + 1) % 4])) > 1 for i in range(4)
@@ -1561,7 +1567,41 @@ def create_roof(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     doc.recompute()
     if roof.Shape.isNull() or not roof.Shape.isValid() or roof.Shape.Volume < 1:
         raise BimError("FreeCAD could not build this roof; try another kind or outline")
+    if kind == "hip":
+        # The faces must cover the whole plan, or the roof has a hole or overlap.
+        plan = _face(_offset_outline(points, overhang) if overhang else points, 0).Area
+        expected = plan * thickness / math.cos(math.radians(angle))
+        if abs(roof.Shape.Volume / expected - 1) > 0.02:
+            raise BimError(
+                "FreeCAD cannot build a hip roof on this outline; use a flat roof, "
+                "or one roof for each wing"
+            )
     return {"roof": _describe(roof)}
+
+
+def _hip_runs(points: list[Any]) -> list[float]:
+    """Plan length of each roof face: half the width of the wing it covers."""
+    count, runs = len(points), []
+    for i, a in enumerate(points):
+        edge = points[(i + 1) % count] - a
+        along, length = edge / edge.Length, edge.Length
+        inward = V(-along.y, along.x, 0)
+        widths = []
+        for j, c in enumerate(points):
+            d = points[(j + 1) % count]
+            if (d - c).dot(along) >= 0 or (c - a).dot(inward) < TOL:
+                continue  # only edges on the other side, running back
+            low, high = sorted(((c - a).dot(along), (d - a).dot(along)))
+            if min(high, length) - max(low, 0) > TOL:
+                widths.append(min((c - a).dot(inward), (d - a).dot(inward)))
+        before, after = (
+            a - points[i - 1],
+            points[(i + 2) % count] - points[(i + 1) % count],
+        )
+        if before.dot(inward) < 0 < after.dot(inward):
+            widths.append(edge.Length)  # the end of a wing
+        runs.append(min(widths, default=edge.Length) / 2)
+    return runs
 
 
 _SIDES = {
@@ -3780,6 +3820,8 @@ def dispatch(version: int, operation: str, args: dict[str, Any]) -> Any:
     _check_arguments(
         operation, {k: v for k, v in args.items() if not (changes and k == "dry_run")}
     )
+    if doc is not None and any("Touched" in o.State for o in doc.Objects):
+        doc.recompute()  # after an undo or a manual edit shapes can be out of date
     if not changes:
         return function(doc, args)
     return _run_change(doc, operation, function, args)

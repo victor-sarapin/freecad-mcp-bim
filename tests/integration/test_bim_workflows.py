@@ -165,6 +165,65 @@ async def test_walls_meet_without_overlap(
         await _walls(tools, house, walls=[{"start": [1000, 0], "end": [3000, 0]}])
 
 
+async def test_awkward_walls(tools: Tools, house: dict[str, Any]) -> None:
+    """Crossing walls are reported; impossible ones are refused."""
+    cross = [
+        {"start": [0, 0], "end": [6000, 0]},
+        {"start": [3000, -3000], "end": [3000, 3000]},
+    ]
+    result = await tools["bim_create_walls"](level=house["ground"], walls=cross)
+    assert "cross" in result["warnings"][0]
+    for bad in ({"end": [9000, 9000]}, {"end": [9000, 9500], "thickness": 0}):
+        with pytest.raises(ToolError, match="at least"):
+            await _walls(tools, house, walls=[{"start": [9000, 9000], **bad}])
+
+
+async def test_hip_roof_on_an_l_shape(
+    tools: Tools, house: dict[str, Any], run: Run
+) -> None:
+    """The roof faces cover the whole plan without holes or overlaps."""
+    outline = [[0, 0], [12, 0], [12, 6], [5, 6], [5, 11], [0, 11]]
+    roof = await tools["bim_create_roof"](
+        level=house["ground"],
+        kind="hip",
+        outline=[[x * 1000, y * 1000] for x, y in outline],
+        overhang=0,
+    )
+    expected = (12 * 6 + 5 * 5) * 0.2 / math.cos(math.radians(30))
+    assert await run(_volume(roof["roof"]["id"])) == pytest.approx(expected)
+
+
+async def test_twenty_edits_undo_and_redo_exactly(
+    tools: Tools, house: dict[str, Any]
+) -> None:
+    """A long session in one document returns to every earlier state."""
+    await tools["bim_create_layout"](
+        level=house["ground"],
+        rooms=ROOMS[:2],
+        doors=DOORS[1:2],
+        windows=WINDOWS[:2],
+    )
+
+    async def state() -> Any:
+        elements = (await tools["bim_query"](limit=500))["elements"]
+        return elements, (await tools["bim_get_quantities"]())["rows"]
+
+    states = [await state()]
+    for i in range(20):
+        if i % 2:
+            await tools["bim_update_wall"](id="Wall 01", thickness=250 + i)
+        else:
+            distance = 50 if i % 4 else -50
+            await tools["bim_update_room"](id="Living", side="east", distance=distance)
+        states.append(await state())
+    for expected in reversed(states[:-1]):
+        await tools["undo"]()
+        assert await state() == expected
+    for expected in states[1:]:
+        await tools["redo"]()
+        assert await state() == expected
+
+
 async def test_doors_and_windows_cut_their_wall(
     tools: Tools, house: dict[str, Any], run: Run
 ) -> None:
