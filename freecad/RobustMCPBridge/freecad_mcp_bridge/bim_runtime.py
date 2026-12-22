@@ -2403,7 +2403,7 @@ def _item_warnings(item: Any, level: Any, room: Any) -> list[str]:
             ]
             if _face(corners, 0).common(plan).Area > 1000:
                 warnings.append(
-                    f"The item stands less than {free} mm from door {door.Name} "
+                    f"The item stands less than {free} mm from {door.Name} "
                     f"({door.Label})"
                 )
     return warnings

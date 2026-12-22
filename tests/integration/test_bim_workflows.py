@@ -1179,7 +1179,7 @@ FreeCAD.setActiveDocument(active)
         near_door = await tools["bim_place_furniture"](
             item=fridge, room=room, side="west", position=0, dry_run=True
         )
-        assert "from door" in near_door["warnings"][0]
+        assert "less than 600 mm" in near_door["warnings"][0]
         with pytest.raises(ToolError, match="does not fit"):
             await tools["bim_place_furniture"](
                 item=fridge, room=room, side="north", position=3500
