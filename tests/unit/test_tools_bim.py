@@ -196,8 +196,8 @@ async def test_misspelled_nested_arguments_are_refused() -> None:
         raise AssertionError("must not reach FreeCAD")
 
     register_bim_tools(server, get_bridge)
-    rooms = [{"name": "Hall", "orign": [0, 0], "size": [3000, 3000]}]
-    with pytest.raises(ToolError, match="orign"):
+    rooms = [{"name": "Hall", "originn": [0, 0], "size": [3000, 3000]}]
+    with pytest.raises(ToolError, match="originn"):
         await server.call_tool("bim_create_layout", {"rooms": rooms})
 
 

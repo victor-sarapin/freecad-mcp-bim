@@ -343,7 +343,7 @@ skips = [
 
 [tool.codespell]
 skip = ".git,*.lock,*.toml"
-ignore-words-list = "crate"
+ignore-words-list = "crate,tread,wallthickness"
 
 [tool.commitizen]
 name = "cz_conventional_commits"

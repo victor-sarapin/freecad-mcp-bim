@@ -859,6 +859,56 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
         """
 
     @tool
+    async def bim_find_furniture(
+        query: str = "",
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Search the FreeCAD parts library for furniture and appliances.
+
+        Args:
+            query: One or two English words, such as "fridge" or "double bed". Empty
+                lists the folders.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @tool
+    async def bim_place_furniture(
+        item: str,
+        point: Point | None = None,
+        room: str | None = None,
+        side: Side | None = None,
+        position: Length | Literal["middle"] = "middle",
+        gap: Length = 0,
+        rotation: float = 0,
+        base: Length = 0,
+        ifc_class: str | None = None,
+        level: str | None = None,
+        name: str | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Place an item of the parts library: with its back to a wall, or at a point.
+
+        Its real size is in the result; dry_run shows it first. Look at the plan or
+        a view afterwards: a few items face another way and need rotation.
+
+        Args:
+            item: From bim_find_furniture.
+            point: Middle of the item in plan. Its front faces south at rotation 0.
+            room: Room id or name, together with side.
+            side: Side of the room behind the item.
+            position: Free wall before the item, from the west or south end.
+            gap: Distance to the wall.
+            rotation: Degrees counter-clockwise, added to the direction from side.
+            base: Height of its underside above the level.
+            ifc_class: Instead of the class derived from the name.
+            level: Level id or name. Defaults to the level of the room.
+            name: Name.
+            dry_run: Report the effect and undo it.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @tool
     async def bim_create_curtain_wall(
         start: Point,
         end: Point,

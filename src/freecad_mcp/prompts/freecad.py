@@ -32,15 +32,18 @@ building or write a script to make a small change.
 3. Change it: `bim_update_room` moves one side of a room, `bim_update_wall`,
    `bim_move_walls`, `bim_update_opening`. Neighbours follow.
 4. `bim_create_slab`, `bim_create_stairs` (cut a hole in the slab above),
-   `bim_copy(from_level, to_level)` for the next storey, `bim_create_roof`.
+   `bim_copy(from_level, to_level)` for the next storey, `bim_create_roof` (the
+   outer walls then end at the roof; `bim_fit_walls_to_roof` for inner walls).
 5. After larger changes: `bim_check_layout`, and look at `bim_get_plan_view` or
    `get_screenshot_image`.
 6. Services and structure: `bim_create_pipe` (also ducts), `bim_create_equipment`,
    `bim_create_curtain_wall`, `bim_create_truss`, `bim_create_frame`,
    `bim_create_panel`, `bim_create_rebar`. Columns and beams take a steel
    `profile` such as "HEA200".
-7. IFC data: `bim_set_properties`, `bim_set_material`, `bim_set_ifc_class`.
-8. `bim_export_ifc` when the user wants a file. Report `missing` and
+7. Furniture and appliances: `bim_find_furniture`, then `bim_place_furniture`
+   with a room and the side behind the item. Check them in a view.
+8. IFC data: `bim_set_properties`, `bim_set_material`, `bim_set_ifc_class`.
+9. `bim_export_ifc` when the user wants a file. Report `missing` and
    `schema_errors` if there are any.
 
 ## Rules
@@ -59,8 +62,7 @@ building or write a script to make a small change.
 - Sloped roofs, pipes, trusses, frames, panels and curtain walls cannot be
   reshaped: delete them and create them again.
 - Rebar is drawn, not calculated. Say so when it matters.
-- Walls are straight and stairs are single straight flights.
-- Gable walls end at the storey height; the triangle under the roof stays open."""
+- Walls are straight and stairs are single straight flights."""
 
 
 def register_prompts(mcp: Any, get_bridge: Any) -> None:  # noqa: ARG001

@@ -663,10 +663,12 @@ parts = []
 
 # Get parts library paths
 try:
-    # Standard library path
-    lib_path = FreeCAD.getResourceDir() + "Mod/Parts_Library"
-    if not os.path.exists(lib_path):
-        lib_path = os.path.expanduser("~/.FreeCAD/Mod/PartsLibrary")
+    # The library's own setting, then the Addon Manager's folder
+    lib_path = FreeCAD.ParamGet("User parameter:Plugins/parts_library").GetString(
+        "destination", ""
+    )
+    if not lib_path or not os.path.exists(lib_path):
+        lib_path = os.path.join(FreeCAD.getUserAppDataDir(), "Mod", "parts_library")
 
     if os.path.exists(lib_path):
         for root, dirs, files in os.walk(lib_path):

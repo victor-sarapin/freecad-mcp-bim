@@ -62,3 +62,5 @@ eventfd
 
 # Environment variables
 QT_QPA_PLATFORM
+tread
+wallthickness

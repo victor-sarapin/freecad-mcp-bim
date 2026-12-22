@@ -1554,6 +1554,11 @@ Check with: sketch.DoF gives the DoF count (0 = fully constrained).""",
                             "key_params": [],
                         },
                         {
+                            "name": "bim_fit_walls_to_roof",
+                            "description": "Raise walls to the underside of a sloped roof, such as gable walls",
+                            "key_params": ["roof"],
+                        },
+                        {
                             "name": "bim_create_pipe",
                             "description": "Create a pipe or duct along a path, with a fitting at each bend",
                             "key_params": ["path"],
@@ -1562,6 +1567,16 @@ Check with: sketch.DoF gives the DoF count (0 = fully constrained).""",
                             "name": "bim_create_equipment",
                             "description": "Create a device as a box with its real size and IFC class",
                             "key_params": ["ifc_class", "point", "size"],
+                        },
+                        {
+                            "name": "bim_find_furniture",
+                            "description": "Search the FreeCAD parts library for furniture and appliances",
+                            "key_params": ["query"],
+                        },
+                        {
+                            "name": "bim_place_furniture",
+                            "description": "Place an item of the parts library: with its back to a wall, or at a point",
+                            "key_params": ["item"],
                         },
                         {
                             "name": "bim_create_curtain_wall",

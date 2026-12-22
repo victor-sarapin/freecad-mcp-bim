@@ -30,6 +30,7 @@ import io
 import itertools
 import json
 import math
+import os
 import re
 import sys
 import types
@@ -450,7 +451,7 @@ def _base_points(wall: Any) -> tuple[Any, Any] | None:
     """Local end points of a wall's base line, if it is one straight line."""
     base = wall.Base
     if base is None:
-        proxy = getattr(wall, "Proxy", None)
+        proxy: Any = getattr(wall, "Proxy", None)
         if not hasattr(proxy, "calc_endpoints") or not float(wall.Length):
             return None
         inverse = wall.Placement.inverse()
@@ -1869,7 +1870,7 @@ def create_roof(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
                 "FreeCAD cannot build a hip roof on this outline; use a flat roof, "
                 "or one roof for each wing"
             )
-    result = {"roof": _describe(roof)}
+    result: dict[str, Any] = {"roof": _describe(roof)}
     if args.get("fit_walls", True) and args.get("outline", "walls") == "walls":
         result["fitted_walls"] = [w.Name for w in _fit_outer_walls(level, roof)]
         doc.recompute()
@@ -2137,6 +2138,351 @@ def create_equipment(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     return {"equipment": _describe(item)}
 
 
+# ---------------------------------------------------------------------------
+# Furniture and appliances from the FreeCAD parts library
+# ---------------------------------------------------------------------------
+
+_LIBRARY_SUFFIXES = (".step", ".stp", ".fcstd")  # best first
+_LIBRARY_LIMIT = 30_000_000  # bytes; a larger file blocks FreeCAD for long
+_HOME_FOLDERS = ("Architectural Parts", "Industrial Design", "HVAC")
+_SHAPES: dict[tuple[str, int], Any] = {}
+
+# First match in the name of an item: IFC class and predefined type.
+_ITEM_CLASSES = (
+    (r"fridge|refrigerat|freezer", "IfcElectricAppliance", "FRIDGE_FREEZER"),
+    (r"dishwasher", "IfcElectricAppliance", "DISHWASHER"),
+    (r"laundry ?machine|washing.?machine", "IfcElectricAppliance", "WASHINGMACHINE"),
+    (r"dryer", "IfcElectricAppliance", "TUMBLEDRYER"),
+    (r"microwave", "IfcElectricAppliance", "MICROWAVE"),
+    (r"stove|oven|cook", "IfcElectricAppliance", "ELECTRICCOOKER"),
+    (r"kitchen.?hood", "IfcElectricAppliance", None),
+    (r"\btv\b|television", "IfcAudioVisualAppliance", "DISPLAY"),
+    (r"nightstand|cabinet|closet|sideboard", "IfcFurniture", None),
+    (r"toilet", "IfcSanitaryTerminal", "TOILETPAN"),
+    (r"bidet", "IfcSanitaryTerminal", "BIDET"),
+    (r"wash ?basin", "IfcSanitaryTerminal", "WASHHANDBASIN"),
+    (r"shower", "IfcSanitaryTerminal", "SHOWER"),
+    (r"bath ?tub", "IfcSanitaryTerminal", "BATH"),
+    (r"\bsink", "IfcSanitaryTerminal", "SINK"),
+    (r"faucet", "IfcValve", "FAUCET"),
+    (r"lamp|\blight", "IfcLightFixture", None),
+    (r"radiator", "IfcSpaceHeater", "RADIATOR"),
+    (r"boiler", "IfcBoiler", None),
+    (r"sofa|couch|armchair", "IfcFurniture", "SOFA"),
+    (r"chair|stool", "IfcFurniture", "CHAIR"),
+    (r"desk", "IfcFurniture", "DESK"),
+    (r"table", "IfcFurniture", "TABLE"),
+    (r"\bbed", "IfcFurniture", "BED"),
+    (r"shel(f|ves)", "IfcFurniture", "SHELF"),
+)
+
+
+def _library() -> Path:
+    """Folder of the FreeCAD parts library."""
+    chosen = FreeCAD.ParamGet("User parameter:Plugins/parts_library").GetString(
+        "destination", ""
+    )
+    folders = [Path(chosen)] if chosen else []
+    folders.append(Path(FreeCAD.getUserAppDataDir()) / "Mod" / "parts_library")
+    for folder in folders:
+        if folder.is_dir():
+            return folder.resolve()
+    raise BimError(
+        "The FreeCAD parts library is not installed. In FreeCAD choose Tools > "
+        "Addon manager, install parts_library (about 1.5 GB) and restart FreeCAD. "
+        "Until then use bim_create_equipment for a box with the right size"
+    )
+
+
+def _library_items(root: Path) -> dict[str, Path]:
+    """Items by their path without suffix, each with its best file."""
+    items: dict[str, Path] = {}
+    for folder, folders, files in os.walk(root):
+        folders[:] = sorted(f for f in folders if not f.startswith("."))
+        for name in sorted(files):
+            path = Path(folder) / name
+            suffix = path.suffix.lower()
+            if suffix not in _LIBRARY_SUFFIXES:
+                continue
+            key = path.relative_to(root).with_suffix("").as_posix()
+            best = items.get(key)
+            if best is None or _LIBRARY_SUFFIXES.index(
+                suffix
+            ) < _LIBRARY_SUFFIXES.index(best.suffix.lower()):
+                items[key] = path
+    return items
+
+
+def _item_words(key: str) -> str:
+    return re.sub(r"[_\-]+", " ", key.rsplit("/", 1)[-1]).lower()
+
+
+def _item_class(key: str) -> tuple[str, str | None]:
+    for pattern, ifc_class, predefined in _ITEM_CLASSES:
+        if re.search(pattern, _item_words(key)):
+            return ifc_class, predefined
+    return "IfcFurniture", None
+
+
+@_operation("find_furniture", changes=False)
+def find_furniture(_doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Search the parts library by name and folder."""
+    items = _library_items(_library())
+    words = str(args.get("query") or "").lower().split()
+    home = [k for k in items if k.startswith(_HOME_FOLDERS)]
+    if not words:
+        folders: dict[str, int] = {}
+        for key in home:
+            folder = key.rpartition("/")[0]
+            folders[folder] = folders.get(folder, 0) + 1
+        return {"folders": folders, "items_in_library": len(items)}
+
+    def rank(key: str) -> tuple[bool, bool, str]:
+        named = all(w in _item_words(key) for w in words)
+        return not key.startswith(_HOME_FOLDERS), not named, key
+
+    found = sorted((k for k in items if all(w in k.lower() for w in words)), key=rank)
+    limit = 40
+    result: dict[str, Any] = {
+        "items": [{"item": k, "ifc_class": _item_class(k)[0]} for k in found[:limit]]
+    }
+    if len(found) > limit:
+        result["not_shown"] = len(found) - limit
+    if not found:
+        result["hint"] = (
+            "Nothing matches all words. Try one other word, or no query for the folders"
+        )
+    return result
+
+
+def _library_item(value: Any) -> tuple[str, Path]:
+    """Find one item by its path in the library or by its unique name."""
+    root = _library()
+    items = _library_items(root)
+    wanted = str(value or "").replace("\\", "/").strip("/")
+    if Path(wanted).suffix.lower() in _LIBRARY_SUFFIXES:
+        wanted = wanted.rsplit(".", 1)[0]
+    matches = [k for k in items if k.lower() == wanted.lower()] or [
+        k for k in items if k.rsplit("/", 1)[-1].lower() == wanted.lower()
+    ]
+    if len(matches) != 1:
+        close = matches or [
+            k for k in items if wanted and _item_words(wanted) in _item_words(k)
+        ]
+        hint = f"; did you mean {', '.join(sorted(close)[:5])}" if close else ""
+        raise BimError(
+            f"The library has {'several items' if matches else 'no item'} "
+            f"{value!r}{hint}. Use an item from bim_find_furniture"
+        )
+    path = items[matches[0]]
+    if not path.resolve().is_relative_to(root):
+        raise BimError(f"{matches[0]} is outside the library")
+    return matches[0], path
+
+
+def _read_document(path: Path) -> list[Any]:
+    """Shapes of a FreeCAD file, which is opened hidden and closed again."""
+    import Part
+
+    def opened() -> Any:
+        documents: list[Any] = list(FreeCAD.listDocuments().values())
+        return next(
+            (
+                d
+                for d in documents
+                if d.FileName and Path(d.FileName).resolve() == path.resolve()
+            ),
+            None,
+        )
+
+    active = FreeCAD.ActiveDocument
+    source = opened()
+    keep = source is not None  # the user has the file open: only look at it
+    try:
+        source = source or FreeCAD.openDocument(str(path), True)
+        return [Part.getShape(o) for o in source.RootObjects if o.Visibility]
+    finally:
+        if not keep:
+            source = source or opened()
+            if source is not None:
+                FreeCAD.closeDocument(source.Name)
+        if active is not None:
+            FreeCAD.setActiveDocument(active.Name)
+
+
+def _item_shape(key: str, path: Path) -> Any:
+    """Shape of an item with its lowest point and its middle at the origin."""
+    import Part
+
+    info = path.stat()
+    if info.st_size > _LIBRARY_LIMIT:
+        raise BimError(f"{key} is too large ({info.st_size / 1e6:.0f} MB)")
+    known = (str(path), info.st_mtime_ns)
+    if known not in _SHAPES:
+        if path.suffix.lower() == ".fcstd":
+            shapes = _read_document(path)
+        else:
+            shapes = [Part.read(str(path))]
+        parts: list[Any] = []
+        for shape in shapes:
+            if not shape.isNull():
+                parts += shape.Solids or shape.Shells or shape.Faces
+        if not parts:
+            raise BimError(f"{key} contains no solid shape; choose another item")
+        shape = Part.makeCompound([p.copy() for p in parts])
+        box = shape.BoundBox
+        if not 1 < box.DiagonalLength < 50_000:
+            raise BimError(f"{key} has no usable size; choose another item")
+        shape.translate(V(-box.Center.x, -box.Center.y, -box.ZMin))
+        while len(_SHAPES) > 20:
+            _SHAPES.pop(next(iter(_SHAPES)))
+        _SHAPES[known] = shape
+    return _SHAPES[known].copy()
+
+
+def _room_side(space: Any, side: Any) -> tuple[Any, Any, Any]:
+    """Longest edge of a room on one side, from west or south, and its normal."""
+    outward = _side(side)
+    points = _wire_points(_space_face(space).OuterWire)
+    edges = []
+    for i, a in enumerate(points):
+        b = points[(i + 1) % len(points)]
+        normal = V(b.y - a.y, a.x - b.x, 0) / a.distanceToPoint(b)
+        if normal.dot(outward) > 0.7072:
+            edges.append((a.distanceToPoint(b), a, b, normal))
+    if not edges:
+        raise BimError(f"Room {space.Label!r} has no wall on its {side} side")
+    _, a, b, normal = max(edges, key=lambda e: e[0])
+    along = b - a
+    if (along.x if abs(along.x) > abs(along.y) else along.y) < 0:
+        a, b = b, a
+    return a, b, normal
+
+
+def _item_warnings(item: Any, level: Any, room: Any) -> list[str]:
+    """What stands in the way of a placed item."""
+    import Part
+
+    box, warnings = item.Shape.BoundBox, []
+    plan = Part.makePlane(box.XLength, box.YLength, V(box.XMin, box.YMin, 0))
+    others = [o for o in level.Group if _kind(o) and o != item]
+    if room is not None and plan.cut(_space_face(room)).Area > 1000:
+        warnings.append(f"The item does not fit inside room {room.Name} ({room.Label})")
+    for other in others:
+        kind = _kind(other)
+        if kind in ("equipment", "stairs", "structure", "wall"):
+            shape = other.Shape
+            if shape.isNull() or not box.intersect(shape.BoundBox):
+                continue
+            body = Part.makeBox(
+                box.XLength, box.YLength, box.ZLength, V(box.XMin, box.YMin, box.ZMin)
+            )
+            overlap = body.common(shape).BoundBox if shape.Solids else None
+            if (
+                overlap is not None
+                and min(overlap.XLength, overlap.YLength, overlap.ZLength) > 5
+            ):
+                warnings.append(f"The item overlaps {other.Name} ({other.Label})")
+    for wall in (o for o in others if _type(o) == "Wall"):
+        axis = _axis(wall)
+        if axis is None:
+            continue
+        for door in _openings_of(wall):
+            info = _opening_info(door, axis)
+            if info["sill"] > 100:
+                continue
+            free = 600
+            corners = [
+                axis.start + axis.dir * along + axis.normal * across
+                for along, across in (
+                    (info["offset"], axis.low - free),
+                    (info["offset"] + info["width"], axis.low - free),
+                    (info["offset"] + info["width"], axis.high + free),
+                    (info["offset"], axis.high + free),
+                )
+            ]
+            if _face(corners, 0).common(plan).Area > 1000:
+                warnings.append(
+                    f"The item stands less than {free} mm from door {door.Name} "
+                    f"({door.Label})"
+                )
+    return warnings
+
+
+@_operation("place_furniture", changes=True)
+def place_furniture(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Place an item of the parts library in the model."""
+    import Arch
+
+    room = _find(doc, args["room"]) if args.get("room") else None
+    if room is not None and _type(room) != "Space":
+        raise BimError(f"{room.Name} is not a room")
+    if room is not None and not args.get("level"):
+        level = _level_of(room)
+    else:
+        level = _level(doc, args.get("level"))
+    if (args.get("point") is None) == (args.get("side") is None):
+        raise BimError("Pass point, or room and side")
+    if args.get("side") is not None and room is None:
+        raise BimError("side needs a room")
+    if args.get("position", "middle") != "middle" and room is None:
+        raise BimError("position needs a room and a side")
+    key, path = _library_item(args.get("item"))
+    shape = _item_shape(key, path)
+    rotation = _angle(args.get("rotation", 0), "rotation")
+    up = V(0, 0, 1)
+    if args.get("point") is not None:
+        point = _point(doc, args["point"], "point")
+        turn = FreeCAD.Rotation(up, rotation)
+    else:
+        first, last, outward = _room_side(room, args["side"])
+        # Items of the library have their back on the +Y side.
+        facing = math.degrees(math.atan2(outward.y, outward.x)) - 90
+        turn = FreeCAD.Rotation(up, facing + rotation)
+        frame = shape.copy()
+        frame.Placement = FreeCAD.Placement(V(), FreeCAD.Rotation(up, rotation))
+        width, depth = frame.BoundBox.XLength, frame.BoundBox.YLength
+        along = last - first
+        length = along.Length
+        near = args.get("position", "middle")
+        near = (length - width) / 2 if near == "middle" else _length(near, "position")
+        if near < -TOL or near + width > length + TOL:
+            raise BimError(
+                f"The item is {width:.0f} mm wide and does not fit there; the "
+                f"{args['side']} side of the room is {length:.0f} mm long"
+            )
+        gap = _length(args.get("gap", 0), "gap", minimum=0)
+        point = (
+            first + along / length * (near + width / 2) - outward * (gap + depth / 2)
+        )
+    ifc_class, predefined = _item_class(key)
+    if args.get("ifc_class"):
+        ifc_class, predefined = str(args["ifc_class"]), None
+    word = re.sub(r"[_\-]+", " ", key.rsplit("/", 1)[-1])
+    label = args.get("name") or word
+    base = doc.addObject("Part::Feature", "EquipmentShape")
+    base.Label = f"{label} shape"
+    base.Shape = shape
+    _hide(base)
+    item = Arch.makeEquipment(base)
+    item.Label = label
+    z = _elevation(level) + _length(args.get("base", 0), "base")
+    item.Placement = FreeCAD.Placement(V(point.x, point.y, z), turn)
+    set_ifc_class(doc, {"ids": [item.Name], "ifc_class": ifc_class})
+    if predefined:
+        _predefined(item, predefined)
+    _add_property(item, "App::PropertyString", "McpKind", "equipment")
+    _add_property(item, "App::PropertyString", "McpItem", key)
+    _assign(item, level)
+    doc.recompute()
+    box = shape.BoundBox
+    return {
+        "furniture": _describe(item),
+        "size": [_r(box.XLength), _r(box.YLength), _r(box.ZLength)],
+        "warnings": _item_warnings(item, level, room),
+    }
+
+
 @_operation("create_curtain_wall", changes=True)
 def create_curtain_wall(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     """Create a glass wall with vertical and horizontal mullions."""
@@ -2361,8 +2707,10 @@ def create_rebar(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     import Arch
 
     host = _find(doc, args.get("host"))
-    host_kind = getattr(host, "McpKind", "")
-    if host_kind not in ("beam", "column", "slab") or getattr(host, "McpProfile", ""):
+    host_kind: Any = getattr(host, "McpKind", "")
+    if host_kind not in ("beam", "column", "slab") or bool(
+        getattr(host, "McpProfile", None)
+    ):
         raise BimError(
             "host must be a rectangular beam, a rectangular column or a slab"
         )
@@ -3126,18 +3474,13 @@ def _layout_opening(
         x, y = round(axis.dir.x, 6), round(axis.dir.y, 6)
         backwards = y < 0 if abs(y) > abs(x) else x < 0
         offset = end - near - width if backwards else start + near
-    extra = {k: item[k] for k in ("height", "sill", "preset", "name") if k in item}
+    extra: dict[str, Any] = {
+        k: item[k] for k in ("height", "sill", "preset", "name") if k in item
+    }
     try:
-        return add_opening(
-            doc,
-            {
-                "kind": kind,
-                "wall": axis.wall.Name,
-                "offset": offset,
-                "width": width,
-                **extra,
-            },
-        )["opening"]
+        extra |= {"kind": kind, "wall": axis.wall.Name}
+        extra |= {"offset": offset, "width": width}
+        return dict(add_opening(doc, extra)["opening"])
     except BimError as error:
         raise BimError(f"{what}: {error}") from error
 
@@ -3305,6 +3648,8 @@ def _describe(obj: Any) -> dict[str, Any]:
             "tread": _r(obj.TreadDepth),
         }
     elif hasattr(obj, "Shape") and not obj.Shape.isNull():
+        if getattr(obj, "McpItem", ""):
+            data["item"] = obj.McpItem
         box = obj.Shape.BoundBox
         data["box"] = [
             [_r(box.XMin), _r(box.YMin), _r(box.ZMin)],
@@ -3496,7 +3841,8 @@ def query(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
             level = _find(doc, level, imported=True)
             if getattr(level, "Class", "") != "IfcBuildingStorey":
                 raise BimError(f"{args['level']!r} is not a level of an imported file")
-        read, on_level, class_of = _describe_imported, _imported_level, _imported_class
+        read, on_level = _describe_imported, _imported_level
+        class_of: Callable[[Any], str | None] = _imported_class
     else:
         candidates = _elements(doc)
         level = _level(doc, args["level"]) if args.get("level") else None
@@ -3672,7 +4018,7 @@ def get_plan_view(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
                     V(box.XMax, box.YMax),
                     V(box.XMin, box.YMax),
                 ],
-                facecolor=_PLAN_COLOURS[_kind(obj)],
+                facecolor=_PLAN_COLOURS[_kind(obj) or ""],
                 edgecolor="#555555",
                 linewidth=0.5,
                 alpha=0.7,
@@ -4434,14 +4780,17 @@ def _class_in(schema: str, name: str | None) -> str:
     if name in known:
         return name
     try:
-        entity = ifcopenshell_wrapper.schema_by_name("IFC4").declaration_by_name(name)
-        entity = entity.as_entity()
+        schemas = ifcopenshell_wrapper.schema_by_name("IFC4")
+        entity: Any = schemas.declaration_by_name(name).as_entity()
     except RuntimeError:
         return name
     while entity is not None:
-        if entity.name() in known and not (
-            target.declaration_by_name(entity.name()).as_entity().is_abstract()
-        ):
+        same: Any = (
+            target.declaration_by_name(entity.name())
+            if (entity.name() in known)
+            else None
+        )
+        if same is not None and not same.as_entity().is_abstract():
             return str(entity.name())
         entity = entity.supertype()
     return "IfcBuildingElementProxy"
@@ -4480,6 +4829,21 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
                 role = str(getattr(obj, "PredefinedType", ""))
                 known = role in ("MAIN", "LIGATURE", "SHEAR", "EDGE")
                 bar.BarRole = role if known else "NOTDEFINED"
+    # The exporter knows only the general class for furniture.
+    if model.schema != "IFC2X3":
+        from ifcopenshell.util.schema import reassign_class
+
+        for obj in expected:
+            product = products.get(uids[obj.Name])
+            if (
+                product is not None
+                and _ifc(obj) == "IfcFurniture"
+                and product.is_a() == "IfcFurnishingElement"
+            ):
+                product = reassign_class(model, product, "IfcFurniture")
+                role = str(getattr(obj, "PredefinedType", "") or "NOTDEFINED")
+                product.PredefinedType = role
+                products[product.GlobalId] = product
     # The exporter writes these sizes in mm into a file in metres, or not at all.
     for obj in expected:
         product = products.get(uids[obj.Name])
@@ -4535,7 +4899,7 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
             wall = products.get(uids.get(host.Name))
             cuts = [r.RelatedOpeningElement for r in wall.HasOpenings] if wall else []
             for cut in cuts:
-                if cut.Name != obj.Label or cut.HasFillings:
+                if wall is None or cut.Name != obj.Label or cut.HasFillings:
                     continue
                 source = f"{wall.GlobalId} {filling.GlobalId}"
                 cut.GlobalId = _stable_guid(f"{source} opening")
@@ -4548,8 +4912,9 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
                 )
                 break
     # The project gets a new GlobalId in each export.
+    document: Any = FreeCAD.ActiveDocument
     project = next(
-        (o for o in FreeCAD.ActiveDocument.Objects if _is_container(o) == "project"),
+        (o for o in document.Objects if _is_container(o) == "project"),
         None,
     )
     if project is not None:
@@ -4564,17 +4929,17 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
     sets: dict[str, Any] = {}
     for obj in expected:
         product = products.get(uids[obj.Name])
-        source = getattr(obj, "Material", None)
+        layered: Any = getattr(obj, "Material", None)
         if (
             product is None
-            or source is None
-            or _type(source) != "MultiMaterial"
+            or layered is None
+            or _type(layered) != "MultiMaterial"
             or any(a.is_a("IfcRelAssociatesMaterial") for a in product.HasAssociations)
         ):
             continue
-        if source.Name not in sets:
+        if layered.Name not in sets:
             layers = []
-            for part, size in zip(source.Materials, source.Thicknesses, strict=True):
+            for part, size in zip(layered.Materials, layered.Thicknesses, strict=True):
                 if part.Label not in materials:
                     materials[part.Label] = model.create_entity(
                         "IfcMaterial", Name=part.Label
@@ -4586,13 +4951,13 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
                         LayerThickness=float(size) * scale,
                     )
                 )
-            sets[source.Name] = model.create_entity(
-                "IfcMaterialLayerSet", MaterialLayers=layers, LayerSetName=source.Label
+            sets[layered.Name] = model.create_entity(
+                "IfcMaterialLayerSet", MaterialLayers=layers, LayerSetName=layered.Label
             )
         axis = _axis(obj)
         usage = model.create_entity(
             "IfcMaterialLayerSetUsage",
-            ForLayerSet=sets[source.Name],
+            ForLayerSet=sets[layered.Name],
             LayerSetDirection="AXIS2",
             DirectionSense="POSITIVE",
             OffsetFromReferenceLine=(axis.low if axis else 0.0) * scale,
@@ -4891,6 +5256,8 @@ _ARGUMENTS = {
     "create_beam": "start end width height top profile level name",
     "create_pipe": "path kind diameter width height wall_thickness level name",
     "create_equipment": "ifc_class point size rotation base level name",
+    "find_furniture": "query",
+    "place_furniture": "item point room side position gap rotation base ifc_class level name",
     "create_curtain_wall": "start end height base panel_width panel_height mullion level name",
     "create_panel": "outline start end height thickness base level name",
     "create_truss": "start end height end_height base sections member level name",
@@ -5089,7 +5456,7 @@ def _difference(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]
             sets = [n for n in {**old, **new} if old.get(n) != new.get(n)]
             old, new = ({n: side.get(n) for n in sets} for side in (old, new))
         was[key], now[key] = old, new
-    result = {"was": was, "now": now} if short else {}
+    result: dict[str, Any] = {"was": was, "now": now} if short else {}
     if not short:
         result["moved" if long == ["placement"] else "reshaped"] = True
     return result
@@ -5122,7 +5489,7 @@ def _broken(doc: Any) -> dict[str, Any]:
 
 
 def _document(args: dict[str, Any], *, required: bool = True) -> Any:
-    name = args.pop("doc_name", None)
+    name, doc = args.pop("doc_name", None), None
     if name:
         if name not in FreeCAD.listDocuments():
             raise BimError(f"No open document {name!r}")
@@ -5199,7 +5566,7 @@ def _run_change(
             _show(doc, before, after)
     result = result if isinstance(result, dict) else {"result": result}
     asked = _named(asked_args)
-    changed = []
+    changed: list[dict[str, Any]] = []
     for n in after:
         if n not in before or before[n] == after[n]:
             continue

@@ -363,25 +363,19 @@ async def test_walls_end_at_a_gable_roof(
     path = str(tmp_path / "gable.ifc")
     report = await tools["bim_export_ifc"](file_path=path)
     assert report["complete"] and report["valid"], report
-    sizes = await run(
-        "__import__('json').dumps([doc.getObject(n).Shape.Volume/1e9 "
-        f"for n in {walls!r}])"
-    )
-    import json
-
+    sizes = await run(f"[doc.getObject(n).Shape.Volume/1e9 for n in {walls!r}]")
     import ifcopenshell.geom
     import ifcopenshell.util.shape
 
-    model = ifcopenshell.open(path)
+    model: Any = ifcopenshell.open(path)
     settings = ifcopenshell.geom.settings()
+    create: Any = ifcopenshell.geom.create_shape
     exported = sorted(
-        ifcopenshell.util.shape.get_volume(
-            ifcopenshell.geom.create_shape(settings, w).geometry
-        )
+        ifcopenshell.util.shape.get_volume(create(settings, w).geometry)
         for w in model.by_type("IfcWall")
         if w.Name != "Wall 05"
     )
-    assert exported == pytest.approx(sorted(json.loads(sizes)), rel=1e-3)
+    assert exported == pytest.approx(sorted(sizes), rel=1e-3)
 
     # A higher roof takes the walls along; a wall that leaves it is released.
     await tools["bim_move"](ids=[roof], vector=[0, 0], dz=300)
@@ -476,11 +470,14 @@ async def test_batch_is_all_or_nothing(
 ) -> None:
     """A failing batch leaves no trace and a good one is a single undo step."""
     count = await run("len(doc.Objects)")
-    wall = {
+    wall: dict[str, Any] = {
         "operation": "create_walls",
         "args": {"level": house["ground"], "path": [[0, 0], [5000, 0]]},
     }
-    door = {"operation": "bim_add_opening", "args": {"wall": "$0.walls.0.id"}}
+    door: dict[str, Any] = {
+        "operation": "bim_add_opening",
+        "args": {"wall": "$0.walls.0.id"},
+    }
     bad = {**door, "args": {**door["args"], "offset": 99999}}
     with pytest.raises(ToolError, match=r"changes\[1\]"):
         await tools["bim_apply_changes"](changes=[wall, bad])
@@ -1127,3 +1124,87 @@ async def test_exported_door_sizes_are_in_file_units(
         line = next(x for x in path.read_text().splitlines() if "=IFCDOOR(" in x)
         assert ",2.1" in line
         assert ",0.9" in line
+
+
+async def test_furniture_from_a_parts_library(
+    tools: Tools, house: dict[str, Any], bridge: XmlRpcBridge, tmp_path: Path
+) -> None:
+    """Items stand on the floor with their back to the wall and a fitting class."""
+    folder = tmp_path / "Industrial Design" / "Things"
+    folder.mkdir(parents=True)
+    # Like many library items: a zero point in the wrong place, front to the south.
+    script = f"""
+import FreeCAD, Part
+settings = FreeCAD.ParamGet("User parameter:Plugins/parts_library")
+_result_ = settings.GetString("destination", "")
+settings.SetString("destination", {str(tmp_path)!r})
+active = FreeCAD.ActiveDocument.Name
+body = Part.makeBox(600, 500, 2000, FreeCAD.Vector(100, 200, -900))
+knob = Part.makeBox(20, 100, 20, FreeCAD.Vector(150, 100, 0))
+Part.makeCompound([body, knob]).exportStep({str(folder / "Fridge_600mm.step")!r})
+other = FreeCAD.newDocument("McpItem", hidden=True)
+other.addObject("Part::Box", "Seat").Length = 400
+hidden = other.addObject("Part::Box", "Hidden")
+hidden.Length = 9000
+hidden.Visibility = False
+other.recompute()
+other.saveAs({str(folder / "Oak-Chair.FCStd")!r})
+FreeCAD.closeDocument(other.Name)
+FreeCAD.setActiveDocument(active)
+"""
+    made = await bridge.execute_python(script)
+    assert made.success, made.error_traceback
+    try:
+        found = await tools["bim_find_furniture"](query="fridge")
+        fridge = "Industrial Design/Things/Fridge_600mm"
+        assert found["items"] == [{"item": fridge, "ifc_class": "IfcElectricAppliance"}]
+        layout = await tools["bim_create_layout"](
+            level=house["ground"],
+            rooms=[{"name": "Kitchen", "origin": [0, 0], "size": [4000, 3000]}],
+            doors=[{"room": "Kitchen", "side": "south", "position": 0}],
+            outer_thickness=200,
+        )
+        room = layout["rooms"][0]["id"]
+        # Inner faces of the room are 100 mm inside its outline.
+        for side, box in {
+            "north": [[100, 2300, 0], [700, 2900, 2000]],
+            "east": [[3300, 100, 0], [3900, 700, 2000]],
+        }.items():
+            placed = await tools["bim_place_furniture"](
+                item=fridge, room=room, side=side, position=0, dry_run=True
+            )
+            assert placed["size"] == [600, 600, 2000]
+            assert placed["furniture"]["box"] == box
+            assert not placed["warnings"]
+        near_door = await tools["bim_place_furniture"](
+            item=fridge, room=room, side="west", position=0, dry_run=True
+        )
+        assert "from door" in near_door["warnings"][0]
+        with pytest.raises(ToolError, match="does not fit"):
+            await tools["bim_place_furniture"](
+                item=fridge, room=room, side="north", position=3500
+            )
+        kept = await tools["bim_place_furniture"](item=fridge, room=room, side="north")
+        chair = await tools["bim_place_furniture"](
+            item="Oak-Chair", point=[2000, 2600], level=house["ground"]
+        )
+        assert chair["size"] == [400, 10, 10]  # without the hidden object
+        assert "overlaps" in chair["warnings"][0]
+        for bad in ("../secret", str(folder / "Fridge_600mm.step"), "Sofa"):
+            with pytest.raises(ToolError, match="no item"):
+                await tools["bim_place_furniture"](item=bad, room=room, side="north")
+        path = str(tmp_path / "furniture.ifc")
+        report = await tools["bim_export_ifc"](file_path=path)
+        assert report["complete"] and report["valid"], report
+        assert report["exported"]["IfcFurniture"] == 1
+        assert report["exported"]["IfcElectricAppliance"] == 1
+        report = await tools["bim_export_ifc"](file_path=path, schema="IFC2X3")
+        assert report["complete"] and report["valid"], report
+        await tools["bim_delete"](
+            ids=[kept["furniture"]["id"], chair["furniture"]["id"]]
+        )
+    finally:
+        await bridge.execute_python(
+            'FreeCAD.ParamGet("User parameter:Plugins/parts_library").SetString('
+            f'"destination", {made.result!r})'
+        )

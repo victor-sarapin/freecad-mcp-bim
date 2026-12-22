@@ -26,7 +26,7 @@ For detailed documentation including parameters and examples, see [MCP Tools Ref
 | [Validation](#validation-tools)                 | 4     | Object/document health checking      |
 | [View & Display](#view-tools)                   | 11    | View control, screenshots (GUI only) |
 | [Export/Import](#export-tools)                  | 7     | File format conversion               |
-| [BIM](#bim-tools)                               | 39    | Buildings, rooms, IFC data and export |
+| [BIM](#bim-tools)                               | 51    | Buildings, rooms, IFC data, export   |
 | [CAM](#cam-tools)                               | 23    | CAM jobs, toolpaths, G-code          |
 | [Macros](#macro-tools)                          | 6     | Macro management                     |
 | [Utility](#utility-tools)                       | 7     | Undo/redo, parts library             |
@@ -463,8 +463,11 @@ changed or deleted. Lengths are millimetres ("3.2 m" also works), plan points ar
 | `bim_create_beam`           | Create a rectangular beam                                                |
 | `bim_update_structure`      | Change a slab, flat roof, column or beam in place                        |
 | `bim_create_roof`           | Create a roof. To change its shape, delete it and create it again        |
+| `bim_fit_walls_to_roof`     | Raise walls to the underside of a sloped roof, such as gable walls       |
 | `bim_create_pipe`           | Create a pipe or duct along a path, with a fitting at each bend          |
 | `bim_create_equipment`      | Create a device as a box with its real size and IFC class                |
+| `bim_find_furniture`        | Search the FreeCAD parts library for furniture and appliances            |
+| `bim_place_furniture`       | Place a library item with its back to a wall, or at a point              |
 | `bim_create_curtain_wall`   | Create a glass wall with mullions. It does not join or bound rooms       |
 | `bim_create_panel`          | Create a thin plate, flat or standing                                    |
 | `bim_create_truss`          | Create a truss with two chords and diagonal rods                         |
@@ -511,8 +514,18 @@ and after 20 seconds without a response also where FreeCAD is stuck.
 IFC2X3 lacks some of these classes; the export then uses the closest general one.
 
 Not supported yet: curved walls, stairs with turns, ramps, strip and pad foundations, piles, floor and
-wall coverings, detailed furniture and fixtures, tee and cross pipe fittings,
+wall coverings, tee and cross pipe fittings,
 connected pipe systems, and rebar in walls, round columns or slabs with openings.
+
+`bim_create_roof` lets the outer walls end at the underside of a sloped roof, so
+gables are closed. These walls follow the roof; when it is deleted they get their
+own height back.
+
+`bim_find_furniture` and `bim_place_furniture` need the FreeCAD parts library: in
+FreeCAD choose **Tools > Addon manager** and install `parts_library` (about 1.5
+GB). Items are placed as fixed shapes with their real size and an IFC class that
+is derived from the name. The library is CC-BY 3.0: name the authors when you
+pass a model with its items on.
 
 `bim_import_ifc` uses FreeCAD's own importer and needs the FreeCAD 26.3 release;
 earlier 26.3 builds cannot read IFC with IfcOpenShell 0.9. Imported elements are
