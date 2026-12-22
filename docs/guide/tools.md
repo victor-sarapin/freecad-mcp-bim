@@ -527,7 +527,9 @@ document. The whole house comes first, then each level. Type prices in the yello
 cells or give them to the assistant; costs, subtotals and totals are formulas. Each
 layer of a wall is its own row. The next update keeps prices, notes, and rows and
 columns that you added, and inserts or removes the rows of changed items. Price per
-is `m2`, `m3`, `m` or `pc`. Quantities are net, without waste.
+is `m2`, `m3`, `m` or `pc`. Quantities are net, without waste. Where a wall or column
+runs through a slab, the shared part counts as slab only; `bim_get_quantities` and
+the IFC file give the full element.
 
 `bim_find_furniture` and `bim_place_furniture` need the FreeCAD parts library: in
 FreeCAD choose **Tools > Addon manager** and install `parts_library` (about 1.5

@@ -1297,6 +1297,24 @@ _result_ = None
     await sheet("doc.undo(); doc.recompute()")
     assert await sheet(f"_result_ = s.C{window['row'] + 1}") == 1
 
+    # Where a slab runs through the top of the walls, it counts once, as slab.
+    await tools["bim_create_slab"](level=house["first"], outline="walls", thickness=200)
+    cut = await update()
+    assert row(cut, "Brick")["area_m2"] < row(both, "Brick")["area_m2"]
+    overlap = """
+slab = next(o for o in doc.Objects if getattr(o, "McpKind", "") == "slab").Shape
+walls = [o.Shape for o in doc.Objects if o.Name.startswith("Wall") and o.Shape.Solids]
+_result_ = sum(w.common(slab).Volume for w in walls) / 1e9
+assert _result_ > 0.5"""
+    model = (await tools["bim_get_quantities"]())["rows"]
+    solid = sum(
+        r["volume_m3"] for r in model if r["ifc_class"] in ("IfcWall", "IfcSlab")
+    )
+    listed = sum(i["volume_m3"] for i in cut["items"] if "volume_m3" in i)
+    assert await sheet(overlap) == pytest.approx(solid - listed, abs=0.01)
+    text = await sheet("_result_ = [s.A5, s.A6]")
+    assert text == ["    Walls, slabs and roofs", "        Brick"]
+
     # A price outlives its item, and a mistyped cell does not block other work.
     windows = (await tools["bim_query"](ifc_class="IfcWindow"))["elements"]
     await tools["bim_delete"](ids=[w["id"] for w in windows])

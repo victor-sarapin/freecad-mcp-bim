@@ -3983,6 +3983,7 @@ _BILL_SECTIONS = (
     "Doors and windows",
     "Furniture and equipment",
 )
+_BILL_INDENT = {"section": 4, "sum": 4, "share": 4, "item": 8}  # shows the hierarchy
 _BILL_LINEAR = ("Railing", "Pipe", "Duct", "Cable")  # sold by length
 _BILL_UNITS = {"m2": "D", "m3": "E", "m": "F", "pc": "C"}
 _BILL_QUANTITIES = ("count", "area_m2", "volume_m3", "length_m")
@@ -4004,8 +4005,14 @@ def _bill_layers(obj: Any) -> list[tuple[str, float]]:
     ]
 
 
-def _bill_items(obj: Any) -> list[tuple[int, str, str, dict[str, float]]]:
-    """Section, item, size and quantities of one element."""
+def _bill_items(
+    obj: Any, slabs: list[Any]
+) -> list[tuple[int, str, str, dict[str, float]]]:
+    """Section, item, size and quantities of one element.
+
+    A wall or column often runs up to the next level, through the edge of the slab
+    there. That part is built as slab, so it counts only there.
+    """
     kind, part = _kind(obj), getattr(obj, "McpKind", "")
     shape = getattr(obj, "Shape", None)
     empty = kind != "opening" and (shape is None or shape.isNull())
@@ -4029,6 +4036,12 @@ def _bill_items(obj: Any) -> list[tuple[int, str, str, dict[str, float]]]:
         size = f"{box.XLength:.0f} x {box.YLength:.0f} x {box.ZLength:.0f} mm"
         return [(3, name, size, {"count": 1})]
     volume = sum(s.Volume for s in obj.Shape.Solids) or obj.Shape.Volume
+    if kind == "wall" or part == "column":
+        box = obj.Shape.BoundBox
+        for slab in slabs:
+            if box.intersect(slab.Shape.BoundBox):
+                volume -= obj.Shape.common(slab.Shape).Volume
+        volume = max(volume, 0.0)
     layers = _bill_layers(obj)
     if kind == "wall":
         side = volume / float(obj.Width)
@@ -4082,11 +4095,13 @@ def _bill_blocks(doc: Any) -> list[dict[str, Any]]:
     blocks: dict[str, dict[str, Any]] = {
         o.Name: {"id": o.Name, "name": o.Label, "items": {}} for o in _levels(doc)
     }
-    for obj in _elements(doc):
+    elements = _elements(doc)
+    slabs = [o for o in elements if getattr(o, "McpKind", "") == "slab"]
+    for obj in elements:
         level = _level_of(obj)
         key = level.Name if level else "-"
         block = blocks.setdefault(key, {"id": "-", "name": "No level", "items": {}})
-        for section, item, size, quantities in _bill_items(obj):
+        for section, item, size, quantities in _bill_items(obj, slabs):
             row = block["items"].setdefault((section, item, size), {})
             for name, value in quantities.items():
                 row[name] = row.get(name, 0) + value
@@ -4217,7 +4232,7 @@ def _bill_write(
             for column, name in zip("ABCDEFGHIJ", _BILL_HEADER, strict=True):
                 text(f"{column}{n}", name)
         elif kind != "gap":
-            text(f"A{n}", row["a"])
+            text(f"A{n}", " " * _BILL_INDENT.get(kind, 0) + row["a"])
             if row.get("b"):
                 text(f"B{n}", row["b"])
         if kind in ("title", "header", "block", "sum", "total"):
@@ -4287,7 +4302,7 @@ def _bill_write(
             sheet.set(f"I{n}", f"=sum({'; '.join(f'I{i}' for i in sums)})")
         elif kind == "share":
             sheet.set(f"I{n}", f"=I{at[row['block'] + '|total']}")
-    widths = (260, 200, 60, 80, 90, 80, 80, 90, 100, 200)
+    widths = (290, 200, 60, 80, 90, 80, 80, 90, 100, 200)
     for column, width in zip("ABCDEFGHIJ", widths, strict=True):
         sheet.setColumnWidth(column, width)
 
