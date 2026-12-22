@@ -1824,6 +1824,14 @@ The MCP server provides a `freecad://capabilities` resource that returns a compl
 
 **Note on transaction support**: All tool operations are wrapped in FreeCAD transactions for undo support. Document this in the `transaction_safety` section of capabilities and in relevant prompts.
 
+### BIM Tools
+
+The `bim_` tools (`src/freecad_mcp/tools/bim.py`) design buildings in place: levels,
+walls, openings, rooms, slabs, roofs, stairs, IFC data and IFC export. The work is
+done by `bim_runtime.py` in the bridge. Each tool passes its arguments on under the
+same names; `_ARGUMENTS` in the runtime must list them, which a unit test checks.
+See the BIM section of `docs/guide/tools.md`.
+
 ### Execution & Debugging Tools
 
 | Tool                         | Description                                                                                                                                           |

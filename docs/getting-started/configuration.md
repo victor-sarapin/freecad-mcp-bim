@@ -104,6 +104,18 @@ does not implement MCP OAuth discovery or automatic credential enrollment.
 Rotate it by generating a new key, updating server and client configuration,
 and restarting the server.
 
+## Tool groups
+
+By default the server offers all its tools, more than 200. That costs an AI model
+about 60,000 tokens of context. `FREECAD_TOOL_GROUPS` limits the offer to a
+comma-separated list of groups: `objects`, `partdesign`, `spreadsheet`, `draft`,
+`export`, `cam`, `bim`, `macros`, `validation`, or `all`. Execution, document and
+view tools (with undo) are always included. For building design use:
+
+```text
+FREECAD_TOOL_GROUPS=bim
+```
+
 ## Arbitrary Code Tools
 
 The `FREECAD_ALLOW_UNSAFE_CODE` setting defaults to `false`. The server does not

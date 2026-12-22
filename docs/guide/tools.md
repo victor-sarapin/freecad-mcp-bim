@@ -26,6 +26,7 @@ For detailed documentation including parameters and examples, see [MCP Tools Ref
 | [Validation](#validation-tools)                 | 4     | Object/document health checking      |
 | [View & Display](#view-tools)                   | 11    | View control, screenshots (GUI only) |
 | [Export/Import](#export-tools)                  | 7     | File format conversion               |
+| [BIM](#bim-tools)                               | 39    | Buildings, rooms, IFC data and export |
 | [CAM](#cam-tools)                               | 23    | CAM jobs, toolpaths, G-code          |
 | [Macros](#macro-tools)                          | 6     | Macro management                     |
 | [Utility](#utility-tools)                       | 7     | Undo/redo, parts library             |
@@ -422,6 +423,63 @@ It sends the image directly to clients that support MCP image blocks.
 | `export_iges` | Export to IGES format              |
 | `import_step` | Import STEP files                  |
 | `import_stl`  | Import STL files                   |
+
+---
+
+## BIM Tools
+
+Design a building step by step in the open document. Every change is one undo
+step, keeps the other elements and their ids, and reports what was created,
+changed or deleted. Lengths are millimetres ("3.2 m" also works), plan points are
+`[x, y]` or a grid reference such as `"B2"`, and north is +Y.
+
+| Tool                        | Description                                                              |
+| --------------------------- | ------------------------------------------------------------------------ |
+| `bim_get_capabilities`      | Report FreeCAD and IfcOpenShell versions, window presets and IFC support |
+| `bim_get_structure`         | Show the building: project, site, building, levels and element counts    |
+| `bim_get_element`           | Read one element: size, position, openings, IFC data and revision        |
+| `bim_query`                 | Find elements by class, level, name or value                             |
+| `bim_get_selection`         | Read which elements the user has selected in the FreeCAD window          |
+| `bim_get_quantities`        | Count elements and total their lengths, areas and volumes                |
+| `bim_get_areas`             | List net room areas and the gross floor area of each level               |
+| `bim_check_layout`          | Check rooms for overlaps, missing doors and areas below their target     |
+| `bim_get_plan_view`         | Draw a floor plan image of one level, with ids and room areas            |
+| `bim_create_project`        | Create project, site, building and levels in an open document            |
+| `bim_add_level`             | Add a level, by default on top of the highest one                        |
+| `bim_update_level`          | Rename a level or change its elevation or height; its contents follow    |
+| `bim_assign_to_level`       | Move elements to another level                                           |
+| `bim_create_layout`         | Create a whole floor plan from rooms: walls, rooms, doors and windows    |
+| `bim_update_room`           | Make a room larger or smaller by moving the wall on one side             |
+| `bim_create_space`          | Create a room (IfcSpace) between existing walls                          |
+| `bim_update_space`          | Change a room's name, number, use, target area or height                 |
+| `bim_create_grid`           | Create structural axes: 1, 2, 3 along X and A, B, C along Y              |
+| `bim_create_walls`          | Create straight walls. Walls that touch are joined cleanly               |
+| `bim_update_wall`           | Change a wall in place. Its doors, windows and joints are kept           |
+| `bim_move_walls`            | Move walls in plan; touching walls stretch along and rooms follow        |
+| `bim_add_opening`           | Add a door, a window or a plain opening to a wall                        |
+| `bim_update_opening`        | Resize a door or window, slide it along its wall or change its wall      |
+| `bim_create_slab`           | Create a floor slab. Its top lies on the level                           |
+| `bim_create_column`         | Create rectangular columns centred on points, such as ["A1", "A2"]       |
+| `bim_create_beam`           | Create a rectangular beam                                                |
+| `bim_update_structure`      | Change a slab, flat roof, column or beam in place                        |
+| `bim_create_roof`           | Create a roof. To change its shape, delete it and create it again        |
+| `bim_create_stairs`         | Create a straight flight of stairs up from a level                       |
+| `bim_move`                  | Move elements by [dx, dy] and dz                                         |
+| `bim_copy`                  | Copy elements by a vector or to another level                            |
+| `bim_delete`                | Delete elements with their openings and helper geometry                  |
+| `bim_set_properties`        | Set IFC property set values                                              |
+| `bim_set_ifc_class`         | Change the IFC class, predefined type or classification code             |
+| `bim_set_material`          | Assign one material, or layers to walls                                  |
+| `bim_set_object_properties` | Set plain FreeCAD properties for which there is no other bim_ tool       |
+| `bim_apply_changes`         | Run several bim_ changes as one undo step: all of them or none           |
+| `bim_export_ifc`            | Export the building to an IFC file, read it back and check it            |
+| `bim_validate_ifc`          | Check an IFC file against its schema and count its elements              |
+
+All tools that change something accept `dry_run`. `bim_export_ifc` reads the file
+back, compares it with the document and checks it against the IFC schema.
+
+Opening IFC files for editing and FreeCAD's native IFC mode are not supported:
+FreeCAD 26.3 cannot do either with the IfcOpenShell version it includes.
 
 ---
 

@@ -1410,6 +1410,206 @@ Check with: sketch.DoF gives the DoF count (0 = fully constrained).""",
                         },
                     ],
                 },
+                "bim": {
+                    "description": "Buildings: levels, walls, openings, rooms, structure, IFC data and export",
+                    "tools": [
+                        {
+                            "name": "bim_get_capabilities",
+                            "description": "Report FreeCAD and IfcOpenShell versions, window presets and IFC support",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_get_structure",
+                            "description": "Show the building: project, site, building, levels and element counts",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_get_element",
+                            "description": "Read one element: size, position, openings, IFC data and revision",
+                            "key_params": ["id"],
+                        },
+                        {
+                            "name": "bim_query",
+                            "description": "Find elements by class, level, name or value",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_get_selection",
+                            "description": "Read which elements the user has selected in the FreeCAD window",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_get_quantities",
+                            "description": "Count elements and total their lengths, areas and volumes",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_get_areas",
+                            "description": "List net room areas and the gross floor area of each level",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_check_layout",
+                            "description": "Check rooms for overlaps, missing doors and areas below their target",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_get_plan_view",
+                            "description": "Draw a floor plan image of one level, with ids and room areas",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_create_project",
+                            "description": "Create project, site, building and levels in an open document",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_add_level",
+                            "description": "Add a level, by default on top of the highest one",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_update_level",
+                            "description": "Rename a level or change its elevation or height; its contents follow",
+                            "key_params": ["id"],
+                        },
+                        {
+                            "name": "bim_assign_to_level",
+                            "description": "Move elements to another level",
+                            "key_params": ["ids", "level"],
+                        },
+                        {
+                            "name": "bim_create_layout",
+                            "description": "Create a whole floor plan from rooms: walls, rooms, doors and windows",
+                            "key_params": ["rooms"],
+                        },
+                        {
+                            "name": "bim_update_room",
+                            "description": "Make a room larger or smaller by moving the wall on one side",
+                            "key_params": ["id", "side", "distance"],
+                        },
+                        {
+                            "name": "bim_create_space",
+                            "description": "Create a room (IfcSpace) between existing walls",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_update_space",
+                            "description": "Change a room's name, number, use, target area or height",
+                            "key_params": ["id"],
+                        },
+                        {
+                            "name": "bim_create_grid",
+                            "description": "Create structural axes: 1, 2, 3 along X and A, B, C along Y",
+                            "key_params": ["x_spacings", "y_spacings"],
+                        },
+                        {
+                            "name": "bim_create_walls",
+                            "description": "Create straight walls. Walls that touch are joined cleanly",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_update_wall",
+                            "description": "Change a wall in place. Its doors, windows and joints are kept",
+                            "key_params": ["id"],
+                        },
+                        {
+                            "name": "bim_move_walls",
+                            "description": "Move walls in plan; touching walls stretch along and rooms follow",
+                            "key_params": ["ids", "vector"],
+                        },
+                        {
+                            "name": "bim_add_opening",
+                            "description": "Add a door, a window or a plain opening to a wall",
+                            "key_params": ["wall"],
+                        },
+                        {
+                            "name": "bim_update_opening",
+                            "description": "Resize a door or window, slide it along its wall or change its wall",
+                            "key_params": ["id"],
+                        },
+                        {
+                            "name": "bim_create_slab",
+                            "description": "Create a floor slab. Its top lies on the level",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_create_column",
+                            "description": 'Create rectangular columns centred on points, such as ["A1", "A2"]',
+                            "key_params": ["points"],
+                        },
+                        {
+                            "name": "bim_create_beam",
+                            "description": "Create a rectangular beam",
+                            "key_params": ["start", "end"],
+                        },
+                        {
+                            "name": "bim_update_structure",
+                            "description": "Change a slab, flat roof, column or beam in place",
+                            "key_params": ["id"],
+                        },
+                        {
+                            "name": "bim_create_roof",
+                            "description": "Create a roof. To change its shape, delete it and create it again",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_create_stairs",
+                            "description": "Create a straight flight of stairs up from a level",
+                            "key_params": ["start"],
+                        },
+                        {
+                            "name": "bim_move",
+                            "description": "Move elements by [dx, dy] and dz",
+                            "key_params": ["ids", "vector"],
+                        },
+                        {
+                            "name": "bim_copy",
+                            "description": "Copy elements by a vector or to another level",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_delete",
+                            "description": "Delete elements with their openings and helper geometry",
+                            "key_params": ["ids"],
+                        },
+                        {
+                            "name": "bim_set_properties",
+                            "description": "Set IFC property set values",
+                            "key_params": ["ids", "property_sets"],
+                        },
+                        {
+                            "name": "bim_set_ifc_class",
+                            "description": "Change the IFC class, predefined type or classification code",
+                            "key_params": ["ids"],
+                        },
+                        {
+                            "name": "bim_set_material",
+                            "description": "Assign one material, or layers to walls",
+                            "key_params": ["ids"],
+                        },
+                        {
+                            "name": "bim_set_object_properties",
+                            "description": "Set plain FreeCAD properties for which there is no other bim_ tool",
+                            "key_params": ["id", "values"],
+                        },
+                        {
+                            "name": "bim_apply_changes",
+                            "description": "Run several bim_ changes as one undo step: all of them or none",
+                            "key_params": ["changes"],
+                        },
+                        {
+                            "name": "bim_export_ifc",
+                            "description": "Export the building to an IFC file, read it back and check it",
+                            "key_params": ["file_path"],
+                        },
+                        {
+                            "name": "bim_validate_ifc",
+                            "description": "Check an IFC file against its schema and count its elements",
+                            "key_params": ["file_path"],
+                        },
+                    ],
+                },
                 "cam": {
                     "description": "CAM workbench: jobs, tools, operations, dressups, G-code",
                     "tools": [
