@@ -828,3 +828,53 @@ async def test_advanced_elements_export(
                 "IfcColumn": 1,
             }.items():
                 assert checked["elements"].get(name, 0) >= count, name
+
+
+async def test_advanced_elements_move_copy_and_delete(
+    tools: Tools, house: dict[str, Any], run: Run
+) -> None:
+    """Curtain walls, panels, trusses, frames and equipment move as a whole."""
+    level = house["ground"]
+    created = [
+        (
+            await tools["bim_create_curtain_wall"](
+                level=level, start=[0, 0], end=[6000, 0], height=3000
+            )
+        )["curtain_wall"],
+        (await tools["bim_create_panel"](level=level, outline=HOUSE))["panel"],
+        (
+            await tools["bim_create_truss"](
+                level=level, start=[0, 12000], end=[8000, 12000], height=600
+            )
+        )["truss"],
+        (
+            await tools["bim_create_frame"](
+                level=level,
+                path=[[0, 15000, 0], [0, 15000, 3000], [5000, 15000, 3000]],
+                profile="HEA200",
+            )
+        )["frame"],
+        (
+            await tools["bim_create_equipment"](
+                level=level,
+                ifc_class="IfcBoiler",
+                point=[1000, 1000],
+                size=[600, 500, 900],
+            )
+        )["equipment"],
+    ]
+    for element in created:
+        name = element["id"]
+        read = (
+            "(lambda s: [s.BoundBox.XMin, s.BoundBox.YMax, s.BoundBox.ZMin,"
+            f" s.Volume / 1e6])(doc.getObject({name!r}).Shape)"
+        )
+        before = await run(read)
+        await tools["bim_move"](ids=[name], vector=[250, -100], dz=50)
+        after = await run(read)
+        expected = [before[0] + 250, before[1] - 100, before[2] + 50, before[3]]
+        assert after == pytest.approx(expected, abs=0.5), name
+        copied = await tools["bim_copy"](ids=[name], vector=[0, 20000])
+        assert copied["changes"]["created"], name
+        await tools["bim_delete"](ids=[name])
+        assert await run(f"doc.getObject({name!r}) is None"), name
