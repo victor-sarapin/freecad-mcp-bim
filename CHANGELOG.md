@@ -1,0 +1,65 @@
+# Changelog
+
+This project uses **component-specific versioning**. Each component has its own
+release notes and version history.
+
+## 0.8.1
+
+The [workbench](freecad/RobustMCPBridge/RELEASE_NOTES.md#version-081-2026-12-16)
+leaves FreeCAD's shared status messages alone and disconnects clients that
+send malformed JSON. The [server](src/freecad_mcp/RELEASE_NOTES.md#version-081-2026-12-16)
+adds elliptical sketch arcs and native MCP screenshot images while preserving
+the existing base64 screenshot tool. The development lockfile updates
+`filelock` to 4.3.0 for security fixes.
+
+## 0.8.0
+
+Version 0.8.0 adds local review of enabled Python, macros, and supported file
+operations, with explicit preferences for automation. It defaults to socket
+mode, hardens XML-RPC and generated code, protects temporary artifacts, and
+improves document, sketch, and console handling. The
+[coordinated changelog](src/freecad_mcp/RELEASE_NOTES.md#version-080-2026-11-23)
+covers both components since 0.7.0, including workbench 0.7.1 and 0.7.2.
+
+## 0.7.1 (workbench)
+
+- Point the workbench manifest to the `released` branch and verify stable
+  release archives against the Addon Manager source.
+
+## 0.7.0
+
+Version 0.7.0 updates both the server and workbench. It adds authenticated
+bridge pairing and CAM tooling, migrates to MCP Python SDK 2, improves FreeCAD
+Qt5/Qt6 compatibility, and fixes screenshot, modeling, startup, and timeout
+reliability. The component release notes below contain details and limitations.
+Install or update both components together; FreeCAD 1.1.4 or newer is
+recommended for security.
+
+## Component Release Notes
+
+| Component              | Release Notes                                                        | Description                                           |
+| ---------------------- | -------------------------------------------------------------------- | ----------------------------------------------------- |
+| **Robust MCP Server**  | [RELEASE_NOTES.md](src/freecad_mcp/RELEASE_NOTES.md)                 | MCP server for AI assistant integration (PyPI/Docker) |
+| **Robust MCP Bridge**  | [RELEASE_NOTES.md](freecad/RobustMCPBridge/RELEASE_NOTES.md)         | FreeCAD workbench addon                               |
+
+## Versioning Scheme
+
+Each component follows [Semantic Versioning](https://semver.org/) independently:
+
+- **Robust MCP Server**: Released via git tags `robust-mcp-server-vX.Y.Z`
+- **Robust MCP Bridge**: Released via git tags `robust-mcp-workbench-vX.Y.Z`
+
+## Latest Versions
+
+To see the current latest versions of each component:
+
+```bash
+just release::latest-versions
+```
+
+## Full Documentation
+
+For detailed release process and contribution guidelines, see:
+
+- [Release Process](https://spkane.github.io/freecad-addon-robust-mcp-server/latest/development/releasing/)
+- [Contributing Guide](https://spkane.github.io/freecad-addon-robust-mcp-server/latest/development/contributing/)

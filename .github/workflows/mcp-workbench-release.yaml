@@ -1,0 +1,317 @@
+name: MCP Workbench Release
+
+# Trigger on tag push matching the component-specific pattern
+on:
+  push:
+    tags:
+      - 'robust-mcp-workbench-v*'
+  workflow_dispatch:
+  workflow_call:
+
+# Never interrupt a publication in progress.
+concurrency:
+  group: cam-component-publication
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Build Workbench Release Artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate semantic version tag
+        id: version
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          # Extract version from tag (robust-mcp-workbench-v1.2.3 -> 1.2.3)
+          if [[ ! "$TAG" =~ ^robust-mcp-workbench-v([0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?)$ ]]; then
+              echo "ERROR: Tag '$TAG' does not match expected format (robust-mcp-workbench-vX.Y.Z or robust-mcp-workbench-vX.Y.Z-prerelease)"
+              exit 1
+          fi
+
+          VERSION="${BASH_REMATCH[1]}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          # Check if this is a prerelease
+          if [[ "$VERSION" =~ -[a-zA-Z0-9.]+ ]]; then
+              echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+              echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "Parsed version: $VERSION"
+
+      - name: Verify version in source files
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+
+          echo "Verifying version in source files matches tag: $VERSION"
+
+          # Check __version__ in __init__.py
+          INIT_FILE="freecad/RobustMCPBridge/freecad_mcp_bridge/__init__.py"
+          INIT_VERSION=$(grep -o '__version__ = "[^"]*"' "$INIT_FILE" | cut -d'"' -f2)
+          if [ "$INIT_VERSION" != "$VERSION" ]; then
+              echo "ERROR: Version mismatch in $INIT_FILE"
+              echo "  Expected: $VERSION"
+              echo "  Found:    $INIT_VERSION"
+              echo ""
+              echo "The version in source files must be updated before tagging."
+              echo "Run: just release::bump-workbench $VERSION"
+              exit 1
+          fi
+          echo "✓ $INIT_FILE: $INIT_VERSION"
+
+          # Check package.xml
+          PKG_VERSION=$(awk '/<workbench>/,/<\/workbench>/' package.xml | grep -o '<version>[^<]*</version>' | head -1 | sed 's/<[^>]*>//g')
+          if [ "$PKG_VERSION" != "$VERSION" ]; then
+              echo "ERROR: Version mismatch in package.xml (workbench section)"
+              echo "  Expected: $VERSION"
+              echo "  Found:    $PKG_VERSION"
+              exit 1
+          fi
+          echo "✓ package.xml (workbench): $PKG_VERSION"
+          ROOT_VERSION=$(awk '/<content>/ {exit} /<version>/ {gsub(/.*<version>|<\/version>.*/, ""); print; exit}' package.xml)
+          if [ "$ROOT_VERSION" != "$VERSION" ]; then
+              echo "ERROR: Package version $ROOT_VERSION does not match $VERSION"
+              exit 1
+          fi
+
+          echo ""
+          echo "Version verification passed!"
+
+      - name: Verify stable release branch matches the tagged source
+        if: steps.version.outputs.is_prerelease == 'false'
+        run: |
+          git fetch --no-tags origin refs/heads/released:refs/remotes/origin/released
+          python3 -m scripts.verify_released_workbench source
+
+      - name: Create workbench archive
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/package_workbench.py archives "$VERSION" .
+
+      - name: Verify the release archives
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/verify_workbench_archives.py "$VERSION" .
+
+      - name: Verify stable archive matches the release source
+        if: steps.version.outputs.is_prerelease == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 -m scripts.verify_released_workbench archive "$VERSION" .
+
+      - name: Build the MCP server candidate from this release commit
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Build candidate wheel
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION: '0.0.0'
+        run: uv build --wheel --out-dir "$RUNNER_TEMP/cam-wheel"
+
+      - name: Upload workbench archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workbench-release-archives
+          path: freecad-mcp-workbench-${{ steps.version.outputs.version }}.*
+          if-no-files-found: error
+      - name: Upload companion candidate wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workbench-release-companion-wheel
+          path: ${{ runner.temp }}/cam-wheel/*.whl
+          if-no-files-found: error
+
+  cam-release-gate:
+    name: Test CAM Workbench Release Artifacts
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download workbench archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: workbench-release-archives
+          path: workbench-candidate
+      - name: Download companion wheel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: workbench-release-companion-wheel
+          path: cam-wheel
+      - name: Reconcile published CAM releases with reviewed inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.manage_cam_inventory check
+      - name: Exercise the exact workbench archive and candidate wheel
+        uses: ./.github/actions/test-cam-release
+        with:
+          wheel-directory: cam-wheel
+          workbench-archive: workbench-candidate/freecad-mcp-workbench-${{ needs.prepare.outputs.version }}.zip
+
+  validate-and-release:
+    name: Publish Workbench Release
+    needs: [prepare, cam-release-gate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download tested workbench archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: workbench-release-archives
+          path: .
+      - name: Extract release notes section
+        id: changelog
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          RELEASE_NOTES="freecad/RobustMCPBridge/RELEASE_NOTES.md"
+
+          # Extract section for this version from RELEASE_NOTES.md
+          # Format: ## Version X.Y.Z (date)
+          # Use exact version match to avoid substring issues (e.g., 1.0.0 matching 1.0.0-alpha)
+          CHANGELOG_CONTENT=$(awk -v version="$VERSION" '
+              BEGIN { found=0 }
+              /^## Version / {
+                  if (found) exit
+                  # Extract version field (3rd word) and compare exactly
+                  split($0, parts, " ")
+                  if (parts[3] == version) { found=1; next }
+              }
+              found { print }
+          ' "$RELEASE_NOTES" 2>/dev/null || echo "")
+
+          # Build release body with changelog content if available
+          cat > release_body.md << 'STATIC_EOF'
+          ## Robust MCP Bridge Workbench v${{ needs.prepare.outputs.version }}
+
+          This release contains the Robust MCP Bridge workbench for FreeCAD.
+
+          ### Installation
+
+          Download and extract the workbench archive into your FreeCAD Mod directory.
+          The workbench is not currently listed in the public Addon Manager catalog.
+
+          ### What's Included
+
+          - Robust MCP Bridge workbench for GUI and headless FreeCAD
+          - XML-RPC and JSON-RPC server support
+          - Toolbar commands for bridge control
+
+          See the [full documentation](https://github.com/spkane/freecad-addon-robust-mcp-server) for usage instructions.
+          STATIC_EOF
+
+          if [ -n "$CHANGELOG_CONTENT" ]; then
+              {
+                  echo ""
+                  echo "### Changelog"
+                  echo ""
+                  echo "$CHANGELOG_CONTENT"
+              } >> release_body.md
+          fi
+
+      - name: Recheck reviewed inventory before staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.manage_cam_inventory check
+
+      - name: Create CAM gate marker
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 -m scripts.manage_cam_inventory marker --tag "$TAG" --artifact "freecad-mcp-workbench-${VERSION}.zip" --output cam-gate-v1.json
+
+      - name: Stage GitHub Release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          name: "Robust MCP Bridge Workbench v${{ needs.prepare.outputs.version }}"
+          tag_name: ${{ github.ref_name }}
+          draft: true
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          body_path: release_body.md
+          files: |
+            cam-gate-v1.json
+            freecad-mcp-workbench-${{ needs.prepare.outputs.version }}.zip
+            freecad-mcp-workbench-${{ needs.prepare.outputs.version }}.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Recheck inventory before release publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.manage_cam_inventory check-current
+
+      - name: Recheck stable release branch before publication
+        if: needs.prepare.outputs.is_prerelease == 'false'
+        run: |
+          git fetch --no-tags origin refs/heads/released:refs/remotes/origin/released
+          python3 -m scripts.verify_released_workbench source
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          name: "Robust MCP Bridge Workbench v${{ needs.prepare.outputs.version }}"
+          tag_name: ${{ github.ref_name }}
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          draft: false
+          body_path: release_body.md
+          files: |
+            freecad-mcp-workbench-${{ needs.prepare.outputs.version }}.tar.gz
+            freecad-mcp-workbench-${{ needs.prepare.outputs.version }}.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate summary
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+
+          {
+            echo "## Robust MCP Bridge Workbench Release"
+            echo ""
+            echo "**Version:** ${VERSION}"
+            echo ""
+            echo "### Downloads"
+            echo ""
+            echo "- \`freecad-mcp-workbench-${VERSION}.tar.gz\`"
+            echo "- \`freecad-mcp-workbench-${VERSION}.zip\`"
+            echo ""
+            echo "### Installation"
+            echo ""
+            echo "Extract the workbench archive to your FreeCAD Mod directory."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  update-cam-inventory:
+    name: Propose CAM inventory update
+    needs: [validate-and-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout release workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Propose reviewed inventory update
+        uses: ./.github/actions/update-cam-inventory

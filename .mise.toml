@@ -1,0 +1,48 @@
+# mise tool configuration
+# https://mise.jdx.dev/
+
+[tools]
+# Python 3.11 is required for embedded FreeCAD mode - FreeCAD bundles libpython3.11
+# Using a different Python version causes ABI incompatibility crashes
+python = "3.11.17"
+# Pin tool versions for reproducible CI builds
+# Update these periodically with: mise upgrade
+uv = "0.13.5"           # uv package manager
+just = "1.59.0"         # task runner
+pre-commit = "4.7.0"    # pre-commit hooks
+github-cli = "2.103.2"  # GitHub CLI for PR/issue management
+
+# Security and code quality tools
+trivy = "0.76.1"        # container vulnerability scanner
+gitleaks = "8.30.1"     # secrets scanner
+actionlint = "1.7.12"   # GitHub Actions linter
+# Note: hadolint and shellcheck are managed by their pre-commit repos
+# (hadolint-py and shellcheck-py auto-download binaries)
+
+# Markdown tools
+markdownlint-cli2 = "0.24.0"  # markdown linter
+
+[env]
+# FreeCAD connection mode:
+#   "xmlrpc"   - XML-RPC protocol (recommended, works on all platforms)
+#   "socket"   - JSON-RPC socket protocol (alternative)
+#   "embedded" - In-process FreeCAD (Linux only, crashes on macOS/Windows)
+FREECAD_MODE = "xmlrpc"
+
+# Path to FreeCAD's lib directory (for embedded mode only)
+# macOS: "/Applications/FreeCAD.app/Contents/Resources/lib"
+# Linux: "/usr/lib/freecad/lib"
+# Windows: "C:/Program Files/FreeCAD/lib"
+# FREECAD_PATH = ""
+
+# Connection settings (for xmlrpc and socket modes)
+FREECAD_SOCKET_HOST = "localhost"
+FREECAD_SOCKET_PORT = "9876"
+FREECAD_XMLRPC_PORT = "9875"
+
+# Execution limits
+FREECAD_TIMEOUT_MS = "30000"
+FREECAD_MAX_OUTPUT_SIZE = "1000000"
+
+[settings]
+experimental = true
