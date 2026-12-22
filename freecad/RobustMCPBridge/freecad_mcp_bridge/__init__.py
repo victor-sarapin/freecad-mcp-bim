@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .server import FreecadMCPPlugin
 
-__version__ = "0.8.1-bim.4"  # Updated by release workflow
+__version__ = "0.8.1-bim.5"  # Updated by release workflow
 __all__ = ["FreecadMCPPlugin", "__version__"]
 
 

@@ -1444,6 +1444,11 @@ Check with: sketch.DoF gives the DoF count (0 = fully constrained).""",
                             "key_params": [],
                         },
                         {
+                            "name": "bim_update_bill_of_materials",
+                            "description": "Create or update the bill of materials as a spreadsheet with prices and formulas",
+                            "key_params": ["prices"],
+                        },
+                        {
                             "name": "bim_get_areas",
                             "description": "List net room areas and the gross floor area of each level",
                             "key_params": [],

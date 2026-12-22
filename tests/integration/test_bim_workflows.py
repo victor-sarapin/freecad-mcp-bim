@@ -1208,3 +1208,111 @@ FreeCAD.setActiveDocument(active)
             'FreeCAD.ParamGet("User parameter:Plugins/parts_library").SetString('
             f'"destination", {made.result!r})'
         )
+
+
+async def test_bill_of_materials_follows_the_building(tools, house, bridge):
+    update = tools["bim_update_bill_of_materials"]
+
+    async def sheet(code: str) -> object:
+        script = f"""
+import FreeCAD
+doc = FreeCAD.ActiveDocument
+s = next(o for o in doc.Objects if "McpBill" in o.PropertiesList)
+_result_ = None
+{code}
+"""
+        done = await bridge.execute_python(script)
+        assert done.success, done.error_traceback
+        return done.result
+
+    def row(bill: dict, item: str, size: str = "") -> dict:
+        (found,) = (r for r in bill["items"] if r["item"] == item and size in r["size"])
+        return found
+
+    layout = await tools["bim_create_layout"](
+        level=house["ground"],
+        rooms=[{"name": "Hall", "origin": [0, 0], "size": [5000, 4000]}],
+        doors=[{"room": "Hall", "side": "south", "width": 900}],
+        windows=[{"room": "Hall", "side": "north", "width": 1200, "height": 1000}],
+        outer_thickness=300,
+    )
+    walls = layout["walls"]
+    ids = [w["id"] if isinstance(w, dict) else w for w in walls]
+    await tools["bim_set_material"](
+        ids=ids,
+        layers=[
+            {"material": "Brick", "thickness": 200},
+            {"material": "Wool", "thickness": 100},
+        ],
+    )
+    preview = await update(dry_run=True)
+    assert preview["created"]
+    bill = await update(
+        prices=[
+            {"item": "Brick", "price": 40},
+            {"item": "wool", "price": 100, "per": "m3"},
+            {"item": "Door", "price": 350.5},
+        ],
+        currency="EUR",
+    )
+    assert bill["created"]
+    brick, wool = row(bill, "Brick"), row(bill, "Wool")
+    assert brick["area_m2"] == wool["area_m2"]
+    assert brick["volume_m3"] == pytest.approx(2 * wool["volume_m3"], abs=0.002)
+    quantities = (await tools["bim_get_quantities"]())["rows"]
+    volume = sum(r["volume_m3"] for r in quantities if r["ifc_class"] == "IfcWall")
+    assert brick["volume_m3"] + wool["volume_m3"] == pytest.approx(volume, abs=0.01)
+    total = brick["area_m2"] * 40 + wool["volume_m3"] * 100 + 350.5
+    assert bill["cost"]["Whole house"] == pytest.approx(total, abs=0.01)
+    assert await sheet(
+        "_result_ = all(str(s.getContents(f'I{r}')).startswith('=') "
+        f"for r in ({brick['row']}, {row(bill, 'Door')['row']}))"
+    )
+
+    # The user types a price, a note, an own row and a formula beside the bill.
+    window = row(bill, "Window")
+    await sheet(
+        f"s.set('H{window['row']}', '200'); s.set('J{window['row']}', 'white')\n"
+        f"s.insertRows('{wool['row'] + 1}', 1)\n"
+        f"s.set('A{wool['row'] + 1}', 'Paint'); s.set('I{wool['row'] + 1}', '10')\n"
+        f"s.set('L1', '=H{window['row'] + 1}'); doc.recompute()"
+    )
+    with_window = await update()
+    assert not with_window["created"]
+    assert with_window["cost"]["Whole house"] == pytest.approx(total + 210, abs=0.01)
+    assert with_window["currency"] == "EUR"
+    assert (await update())["items"] == with_window["items"]
+
+    # A second storey adds rows and a block; everything of the user stays.
+    await tools["bim_copy"](from_level=house["ground"], to_level=house["first"])
+    both = await update()
+    assert row(both, "Door")["count"] == 2
+    assert row(both, "Brick")["price"] == 40
+    assert len(both["cost"]) == 3
+    assert both["cost"]["Whole house"] == pytest.approx(
+        sum(v for k, v in both["cost"].items() if k != "Whole house") + 10, abs=0.01
+    )
+    line = row(both, "Window")["row"]
+    assert await sheet(f"_result_ = [s.J{line}, s.L1]") == ["white", 200]
+    await sheet("doc.undo(); doc.recompute()")
+    assert await sheet(f"_result_ = s.C{window['row'] + 1}") == 1
+
+    # A price outlives its item, and a mistyped cell does not block other work.
+    windows = (await tools["bim_query"](ifc_class="IfcWindow"))["elements"]
+    await tools["bim_delete"](ids=[w["id"] for w in windows])
+    assert "Window" not in [r["item"] for r in (await update())["items"]]
+    await tools["bim_add_opening"](
+        wall=ids[0], offset=3000, width=1200, height=1000, sill=900
+    )
+    again = await update()
+    assert row(again, "Window")["price"] == 200
+    line = row(again, "Brick")["row"]
+    await sheet(f"s.set('H{line}', 'abc'); doc.recompute()")
+    assert "error" in (await update())["warnings"][0]
+    await tools["bim_add_level"](name="Attic")
+    for bad, message in (
+        ({"item": "Gold", "price": 1}, "no item"),
+        ({"item": "Brick", "price": -1}, "0 or more"),
+    ):
+        with pytest.raises(ToolError, match=message):
+            await update(prices=[bad])

@@ -42,9 +42,11 @@ building or write a script to make a small change.
    `profile` such as "HEA200".
 7. Furniture and appliances: `bim_find_furniture`, then `bim_place_furniture`
    with a room and the side behind the item. Check them in a view.
-8. IFC data: `bim_set_properties`, `bim_set_material`, `bim_set_ifc_class`.
-9. `bim_export_ifc` when the user wants a file. Report `missing` and
-   `schema_errors` if there are any.
+8. Bill of materials: `bim_update_bill_of_materials` creates or updates the
+   spreadsheet. Set materials first; prices come from the user.
+9. IFC data: `bim_set_properties`, `bim_set_material`, `bim_set_ifc_class`.
+10. `bim_export_ifc` when the user wants a file. Report `missing` and
+    `schema_errors` if there are any.
 
 ## Rules
 - The user also works in FreeCAD. Read an element again before changing it if

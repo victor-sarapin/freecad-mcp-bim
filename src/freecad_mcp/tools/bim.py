@@ -97,6 +97,16 @@ class MaterialLayer(TypedDict):
     color: NotRequired[str]
 
 
+class ItemPrice(TypedDict):
+    """The price of an item in the bill of materials."""
+
+    __pydantic_config__ = _STRICT  # type: ignore[misc]
+    item: str
+    size: NotRequired[str]
+    price: float
+    per: NotRequired[Literal["m2", "m3", "m", "pc"]]
+
+
 class Condition(TypedDict):
     """A test on an element, for example thickness >= 200."""
 
@@ -253,6 +263,28 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
 
         Args:
             level: Only this level.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @tool
+    async def bim_update_bill_of_materials(
+        prices: list[ItemPrice] | None = None,
+        currency: str | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Create the bill of materials as a spreadsheet, or update it.
+
+        Materials by thickness, doors and windows by size, and furniture, for the
+        house and each level. Costs and totals are formulas. An update keeps the
+        prices, notes and cells of the user. Call it again after changing the
+        building. Never invent prices: use those the user gives.
+
+        Args:
+            prices: Unit prices. item and size as in the result; without size the
+                price goes to all sizes of the item. per is the unit it applies to.
+            currency: Shown in the title, such as "EUR".
+            dry_run: Report the effect and undo it.
             doc_name: Document. Defaults to the active one.
         """
 

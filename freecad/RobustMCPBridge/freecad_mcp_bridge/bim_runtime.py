@@ -3956,6 +3956,482 @@ def get_quantities(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Bill of materials in a spreadsheet
+# ---------------------------------------------------------------------------
+#
+# The sheet starts with the whole house, where prices are typed in, followed by
+# one block for each level. Quantities of a level are values from the model;
+# everything else is a formula. "McpBill" remembers which row is what. An update
+# inserts and removes rows, so FreeCAD keeps the user's own cells and formulas.
+
+_BILL_HEADER = (
+    "Item",
+    "Size",
+    "Count",
+    "Area m2",
+    "Volume m3",
+    "Length m",
+    "Price per",
+    "Unit price",
+    "Cost",
+    "Notes",
+)
+_BILL_SECTIONS = (
+    "Walls, slabs and roofs",
+    "Columns, beams, stairs and other parts",
+    "Doors and windows",
+    "Furniture and equipment",
+)
+_BILL_LINEAR = ("Railing", "Pipe", "Duct", "Cable")  # sold by length
+_BILL_UNITS = {"m2": "D", "m3": "E", "m": "F", "pc": "C"}
+_BILL_QUANTITIES = ("count", "area_m2", "volume_m3", "length_m")
+
+
+def _bill_layers(obj: Any) -> list[tuple[str, float]]:
+    """Materials of an element with their thickness, from the outside in."""
+    material, width = getattr(obj, "Material", None), float(getattr(obj, "Width", 0))
+    if material is None:
+        return [("No material", width)]
+    if _type(material) != "MultiMaterial":
+        return [(material.Label, width)]
+    sizes = [float(t) for t in material.Thicknesses]
+    open_layers = sum(1 for t in sizes if not t)
+    rest = max(width - sum(sizes), 0) / open_layers if open_layers else 0
+    return [
+        (part.Label if part else "No material", size or rest)
+        for part, size in zip(material.Materials, sizes, strict=False)
+    ]
+
+
+def _bill_items(obj: Any) -> list[tuple[int, str, str, dict[str, float]]]:
+    """Section, item, size and quantities of one element."""
+    kind, part = _kind(obj), getattr(obj, "McpKind", "")
+    shape = getattr(obj, "Shape", None)
+    empty = kind != "opening" and (shape is None or shape.isNull())
+    if empty or kind == "space" or _ifc(obj) == "IfcOpeningElement":
+        return []
+    if kind == "opening":
+        width, height = float(obj.Width), float(obj.Height)
+        name = str(_ifc(obj) or "Opening").removeprefix("Ifc")
+        area = width * height / 1e6
+        return [
+            (2, name, f"{width:.0f} x {height:.0f} mm", {"count": 1, "area_m2": area})
+        ]
+    if kind == "equipment":
+        base: Any = getattr(obj, "Base", None)
+        shape = (base if hasattr(base, "Shape") else obj).Shape.copy()
+        shape.Placement = FreeCAD.Placement()  # the same size however it is turned
+        box = shape.BoundBox
+        name = re.sub(r"[\s_-]*\d+$", "", obj.Label) or obj.Label
+        if getattr(obj, "McpItem", ""):
+            name = re.sub(r"[_\-]+", " ", obj.McpItem.rsplit("/", 1)[-1])
+        size = f"{box.XLength:.0f} x {box.YLength:.0f} x {box.ZLength:.0f} mm"
+        return [(3, name, size, {"count": 1})]
+    volume = sum(s.Volume for s in obj.Shape.Solids) or obj.Shape.Volume
+    layers = _bill_layers(obj)
+    if kind == "wall":
+        side = volume / float(obj.Width)
+        total = sum(t for _, t in layers) or 1.0
+        return [
+            (
+                0,
+                name,
+                f"Wall {size:.0f} mm",
+                {
+                    "count": 1,
+                    "area_m2": side / 1e6,
+                    "volume_m3": volume * size / total / 1e9,
+                },
+            )
+            for name, size in layers
+        ]
+    material = layers[0][0]
+    if part in ("slab", "roof") or kind == "roof":
+        thickness = float(obj.Thickness[0] if kind == "roof" else obj.Height)
+        word = "Roof" if kind == "roof" or part == "roof" else "Slab"
+        quantities = {
+            "count": 1.0,
+            "area_m2": volume / thickness / 1e6,
+            "volume_m3": volume / 1e9,
+        }
+        return [(0, material, f"{word} {thickness:.0f} mm", quantities)]
+    data = _describe(obj)
+    word = str(_ifc(obj) or kind or "Part").removeprefix("Ifc")
+    word = re.sub(r"(?<!^)(?=[A-Z])", " ", word).capitalize()
+    if data.get("profile"):
+        word += f" {data['profile']}"
+    elif data.get("diameter"):
+        word += f" {data['diameter']:.0f} mm"
+    elif part in ("column", "beam") and data.get("width"):
+        depth = data.get("depth", data.get("height"))
+        word += f" {data['width']:.0f} x {depth:.0f} mm"
+    quantities = {"count": 1.0, "volume_m3": volume / 1e9}
+    length = float(obj.Length) if _type(obj) == "Pipe" else data.get("length")
+    if part == "column":
+        length = data["height"]
+    elif part == "beam":
+        length = math.dist(data["start"], data["end"])
+    if length:
+        quantities["length_m"] = float(length) / 1000
+    return [(1, material, word, quantities)]
+
+
+def _bill_blocks(doc: Any) -> list[dict[str, Any]]:
+    """Quantities for each level: section, then item and size."""
+    blocks: dict[str, dict[str, Any]] = {
+        o.Name: {"id": o.Name, "name": o.Label, "items": {}} for o in _levels(doc)
+    }
+    for obj in _elements(doc):
+        level = _level_of(obj)
+        key = level.Name if level else "-"
+        block = blocks.setdefault(key, {"id": "-", "name": "No level", "items": {}})
+        for section, item, size, quantities in _bill_items(obj):
+            row = block["items"].setdefault((section, item, size), {})
+            for name, value in quantities.items():
+                row[name] = row.get(name, 0) + value
+    return [b for b in blocks.values() if b["items"]]
+
+
+def _bill_rows(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows of the sheet in their order, without row numbers."""
+    everything = sorted({key for block in blocks for key in block["items"]})
+    rows: list[dict[str, Any]] = [
+        {"key": "title", "kind": "title"},
+        {"key": "help", "kind": "help"},
+        {"key": "header", "kind": "header"},
+    ]
+
+    def add(block: str, title: str, items: list[Any], values: dict[Any, Any]) -> None:
+        rows.append({"key": f"{block}|block", "kind": "block", "a": title})
+        for number, name in enumerate(_BILL_SECTIONS):
+            inside = [k for k in items if k[0] == number]
+            if not inside:
+                continue
+            at: dict[str, Any] = {"block": block, "section": number}
+            key = f"{block}|{number}"
+            rows.append({"key": key, "kind": "section", "a": name, **at})
+            for item in inside:
+                rows.append(
+                    {
+                        "key": f"{key}|{item[1]}|{item[2]}",
+                        "kind": "item",
+                        "a": item[1],
+                        "b": item[2],
+                        "item": item,
+                        "values": values.get(item, {}),
+                        **at,
+                    }
+                )
+            rows.append({"key": f"{key}|sum", "kind": "sum", "a": "Subtotal", **at})
+        rows.append(
+            {
+                "key": f"{block}|total",
+                "kind": "total",
+                "a": f"Total {title}",
+                "block": block,
+            }
+        )
+
+    add("", "Whole house", everything, {})
+    for block in blocks:
+        rows.append(
+            {
+                "key": f"{block['id']}|share",
+                "kind": "share",
+                "a": f"of which {block['name']}",
+                "block": block["id"],
+            }
+        )
+    for block in blocks:
+        rows.append({"key": f"{block['id']}|gap", "kind": "gap"})
+        add(block["id"], block["name"], sorted(block["items"]), block["items"])
+    return rows
+
+
+def _bill_cell(sheet: Any, cell: str) -> str:
+    return str(sheet.getContents(cell) or "")
+
+
+def _bill_text(sheet: Any, cell: str) -> str:
+    return _bill_cell(sheet, cell).removeprefix("'")
+
+
+def _bill_place(sheet: Any, old: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    """Insert and remove rows so that every row of the bill has its place.
+
+    Rows that the user added stay behind the row they were added to. Sets
+    ``row`` on each item of ``rows``.
+    """
+    used = sheet.getUsedCells()
+    last = max((int(re.sub(r"\D", "", c)) for c in used), default=0)
+    texts = [
+        (_bill_text(sheet, f"A{i}"), _bill_text(sheet, f"B{i}"))
+        for i in range(1, last + 1)
+    ]
+    known = [(a, b) for _, a, b in old.get("rows", [])]
+    present: list[str] = [f"user {i}" for i in range(last)]
+    matcher = difflib.SequenceMatcher(None, known, texts, autojunk=False)
+    for start, at, size in matcher.get_matching_blocks():
+        for i in range(size):
+            present[at + i] = old["rows"][start + i][0]
+    # Rows of the bill whose text was edited are still rows of the bill.
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "replace" and i2 - i1 == j2 - j1:
+            for i in range(i2 - i1):
+                present[j1 + i] = old["rows"][i1 + i][0]
+    wanted: list[str] = [row["key"] for row in rows]
+    for i, key in enumerate(present):
+        if not key.startswith("user "):
+            continue
+        before = next((k for k in reversed(present[:i]) if k in wanted), None)
+        wanted.insert(wanted.index(before) + 1 if before else len(wanted), key)
+    changes = difflib.SequenceMatcher(None, present, wanted, autojunk=False)
+    for tag, i1, i2, j1, j2 in reversed(changes.get_opcodes()):
+        if tag in ("replace", "delete"):
+            sheet.removeRows(str(i1 + 1), i2 - i1)
+        if tag in ("replace", "insert"):
+            sheet.insertRows(str(i1 + 1), j2 - j1)
+    for row in rows:
+        row["row"] = wanted.index(row["key"]) + 1
+
+
+def _bill_write(
+    sheet: Any, rows: list[dict[str, Any]], prices: dict[str, Any], currency: str
+) -> None:
+    """Write texts, quantities, formulas and styles."""
+    at = {row["key"]: row["row"] for row in rows}
+
+    def text(cell: str, value: str) -> None:
+        sheet.set(cell, f"'{value}")
+
+    for row in rows:
+        n, kind = row["row"], row["kind"]
+        line = f"A{n}:J{n}"
+        if kind == "title":
+            text(f"A{n}", f"Bill of materials{f' ({currency})' if currency else ''}")
+        elif kind == "help":
+            text(
+                f"A{n}",
+                "Type prices in the yellow cells. Price per: m2, m3, m or pc. "
+                "Update the sheet after changing the building",
+            )
+        elif kind == "header":
+            for column, name in zip("ABCDEFGHIJ", _BILL_HEADER, strict=True):
+                text(f"{column}{n}", name)
+        elif kind != "gap":
+            text(f"A{n}", row["a"])
+            if row.get("b"):
+                text(f"B{n}", row["b"])
+        if kind in ("title", "header", "block", "sum", "total"):
+            sheet.setStyle(line, "bold")
+        if kind == "section":
+            sheet.setStyle(line, "italic")
+        if kind in ("header", "block"):
+            sheet.setBackground(line, (0.85, 0.89, 0.94))
+        if kind == "item":
+            house = row["block"] == ""
+            parts = [
+                at[key]
+                for key in (
+                    f"{other['block']}|{row['section']}|{row['a']}|{row['b']}"
+                    for other in rows
+                    if other["kind"] == "total" and other["block"]
+                )
+                if key in at
+            ]
+            for column, name in zip("CDEF", _BILL_QUANTITIES, strict=True):
+                if house:
+                    if name in row["has"]:
+                        cells = "; ".join(f"{column}{p}" for p in parts)
+                        sheet.set(f"{column}{n}", f"=sum({cells})")
+                    else:
+                        sheet.clear(f"{column}{n}")
+                elif name in row["values"]:
+                    value = row["values"][name]
+                    number = f"{value:.0f}" if name == "count" else f"{value:.3f}"
+                    sheet.set(f"{column}{n}", number)
+                else:
+                    sheet.clear(f"{column}{n}")
+            if house:
+                unit, price, note = prices.get(row["key"], ("", "", ""))
+                default = "pc" if row["section"] >= 2 else "m2"
+                if row["section"] == 1:
+                    default = "m" if row["b"].startswith(_BILL_LINEAR) else "m3"
+                sheet.set(f"G{n}", unit or f"'{default}")
+                if price:
+                    sheet.set(f"H{n}", price)
+                if note:
+                    sheet.set(f"J{n}", note)
+                sheet.setBackground(f"G{n}:H{n}", (1.0, 0.97, 0.75))
+            else:
+                source = at[f"|{row['section']}|{row['a']}|{row['b']}"]
+                sheet.set(f"G{n}", f"=G{source}")
+                # sum() reads an empty price as 0; a plain reference is an error.
+                sheet.set(f"H{n}", f"=sum(H{source}:H{source})")
+            amount = f"sum(C{n}:C{n})"
+            for unit, column in _BILL_UNITS.items():
+                if unit != "pc":
+                    cell = f"sum({column}{n}:{column}{n})"
+                    amount = f"(G{n} == <<{unit}>> ? {cell} : {amount})"
+            sheet.set(f"I{n}", f"={amount} * sum(H{n}:H{n})")
+        elif kind == "sum":
+            first = at[f"{row['block']}|{row['section']}"] + 1
+            for column in ("EI", "CEI", "CI", "CI")[row["section"]]:
+                sheet.set(f"{column}{n}", f"=sum({column}{first}:{column}{n - 1})")
+        elif kind == "total":
+            sums = [
+                other["row"]
+                for other in rows
+                if other["kind"] == "sum" and other["block"] == row["block"]
+            ]
+            sheet.set(f"I{n}", f"=sum({'; '.join(f'I{i}' for i in sums)})")
+        elif kind == "share":
+            sheet.set(f"I{n}", f"=I{at[row['block'] + '|total']}")
+    widths = (220, 200, 60, 80, 80, 80, 80, 90, 100, 200)
+    for column, width in zip("ABCDEFGHIJ", widths, strict=True):
+        sheet.setColumnWidth(column, width)
+
+
+def _bill_prices(
+    asked: Any, rows: list[dict[str, Any]], prices: dict[str, Any]
+) -> None:
+    """Take over prices from the caller; a name can match several rows."""
+    for i, entry in enumerate(asked or []):
+        name = str(entry.get("item") or "").strip().lower()
+        size = str(entry.get("size") or "").strip().lower()
+        found = [
+            row
+            for row in rows
+            if row["kind"] == "item"
+            and row["block"] == ""
+            and row["a"].lower() == name
+            and (not size or row["b"].lower() == size)
+        ]
+        if not found:
+            names = sorted(
+                {r["a"] for r in rows if r["kind"] == "item" and r["block"] == ""}
+            )
+            raise BimError(
+                f"prices[{i}]: the bill has no item {entry.get('item')!r}"
+                f"{f' with size {size!r}' if size else ''}; it has {', '.join(names)}"
+            )
+        price = entry.get("price")
+        if not isinstance(price, (int, float)) or not 0 <= price < 1e12:
+            raise BimError(f"prices[{i}]: price must be a number, 0 or more")
+        unit = entry.get("per")
+        if unit is not None and unit not in _BILL_UNITS:
+            raise BimError(f"prices[{i}]: per must be m2, m3, m or pc")
+        for row in found:
+            old = prices.get(row["key"], ("", "", ""))
+            prices[row["key"]] = (
+                f"'{unit}" if unit else old[0],
+                f"{price:.10g}",
+                old[2],
+            )
+
+
+@_operation("update_bill_of_materials", changes=True)
+def update_bill_of_materials(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Create the bill of materials, or bring it up to date with the model."""
+    blocks = _bill_blocks(doc)
+    if not blocks:
+        raise BimError("There are no building elements to list")
+    sheet = next((o for o in doc.Objects if "McpBill" in o.PropertiesList), None)
+    created = sheet is None
+    if sheet is None:
+        sheet = doc.addObject("Spreadsheet::Sheet", "BillOfMaterials")
+        sheet.Label = "Bill of materials"
+        _add_property(sheet, "App::PropertyString", "McpBill", "{}")
+        sheet.setEditorMode("McpBill", 2)
+    old = json.loads(sheet.McpBill or "{}")
+    rows = _bill_rows(blocks)
+    for row in rows:
+        if row["kind"] == "item" and row["block"] == "":
+            row["has"] = {
+                name for block in blocks for name in block["items"].get(row["item"], {})
+            }
+    _bill_place(sheet, old, rows)
+    prices = {k: tuple(v) for k, v in old.get("prices", {}).items()}
+    before = {key for key, _, _ in old.get("rows", [])}
+    for row in rows:
+        if row["kind"] == "item" and row["block"] == "" and row["key"] in before:
+            n = row["row"]
+            prices[row["key"]] = tuple(_bill_cell(sheet, f"{c}{n}") for c in "GHJ")
+    _bill_prices(args.get("prices"), rows, prices)
+    currency = str(args.get("currency") or old.get("currency") or "")
+    _bill_write(sheet, rows, prices, currency)
+    sheet.McpBill = json.dumps(
+        {
+            "rows": [
+                [
+                    row["key"],
+                    _bill_text(sheet, f"A{row['row']}"),
+                    _bill_text(sheet, f"B{row['row']}"),
+                ]
+                for row in rows
+            ],
+            # Also of items that are gone: they may come back.
+            "prices": prices,
+            "currency": currency,
+        }
+    )
+    doc.recompute()
+    return {"created": created, **_bill_report(sheet, rows, currency)}
+
+
+def _bill_report(
+    sheet: Any, rows: list[dict[str, Any]], currency: str
+) -> dict[str, Any]:
+    """Read the calculated sheet back."""
+
+    def value(cell: str) -> Any:
+        try:
+            content = sheet.get(cell)
+        except Exception:
+            return None  # empty
+        return _r(content, 3) if isinstance(content, (int, float)) else content
+
+    items, totals, missing = [], {}, 0
+    for row in rows:
+        n = row["row"]
+        if row["kind"] == "total":
+            totals[row["a"].removeprefix("Total ")] = value(f"I{n}")
+        if row["kind"] != "item" or row["block"]:
+            continue
+        item = {"row": n, "item": row["a"], "size": row["b"]}
+        for column, name in zip("CDEF", _BILL_QUANTITIES, strict=True):
+            if name in row["has"]:
+                item[name] = value(f"{column}{n}")
+        price = value(f"H{n}")
+        if price is None:
+            missing += 1
+        else:
+            item |= {"per": value(f"G{n}"), "price": price, "cost": value(f"I{n}")}
+        items.append(item)
+    warnings = []
+    bad = [
+        c
+        for c in sheet.getUsedCells()
+        if str(value(c) or "").startswith("ERR") and _bill_cell(sheet, c)[:1] == "="
+    ]
+    if bad:
+        warnings.append(f"Cells with an error in the sheet: {', '.join(bad[:20])}")
+    if missing:
+        warnings.append(f"{missing} of {len(items)} items have no price yet")
+    if any(item["item"] == "No material" for item in items):
+        warnings.append(
+            "Some elements have no material; set it with bim_set_material and update"
+        )
+    return {
+        "sheet": sheet.Name,
+        "items": items[:MAX_LIST],
+        "cost": totals,
+        **({"currency": currency} if currency else {}),
+        "warnings": warnings,
+    }
+
+
 _PLAN_COLOURS = {
     "pipe": "#5dade2",
     "fitting": "#5dade2",
@@ -5267,6 +5743,7 @@ _ARGUMENTS = {
     "create_pipe": "path kind diameter width height wall_thickness level name",
     "create_equipment": "ifc_class point size rotation base level name",
     "find_furniture": "query",
+    "update_bill_of_materials": "prices currency",
     "place_furniture": "item point room side position gap rotation base ifc_class level name",
     "create_curtain_wall": "start end height base panel_width panel_height mullion level name",
     "create_panel": "outline start end height thickness base level name",
@@ -5487,6 +5964,8 @@ def _broken(doc: Any) -> dict[str, Any]:
     for obj in doc.Objects:
         if _is_imported(obj):
             continue  # the file's own geometry; reported by import_ifc
+        if obj.isDerivedFrom("Spreadsheet::Sheet"):
+            continue  # a mistyped formula does not damage the building
         # A plain opening has no shape of its own, so openings are not checked.
         empty = (
             _kind(obj) not in (None, "opening")
@@ -5592,7 +6071,7 @@ def _run_change(
         "deleted": [n for n in before if n not in after],
     }
     result["warnings"] = [*result.get("warnings", []), *warnings]
-    if not any(result["changes"].values()):
+    if not any(result["changes"].values()) and "sheet" not in result:
         result["warnings"].append("Nothing changed; check the arguments")
     if dry_run:
         result["dry_run"] = "Nothing was kept"
