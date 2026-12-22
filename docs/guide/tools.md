@@ -26,7 +26,7 @@ For detailed documentation including parameters and examples, see [MCP Tools Ref
 | [Validation](#validation-tools)                 | 4     | Object/document health checking      |
 | [View & Display](#view-tools)                   | 11    | View control, screenshots (GUI only) |
 | [Export/Import](#export-tools)                  | 7     | File format conversion               |
-| [BIM](#bim-tools)                               | 52    | Buildings, rooms, IFC data, export   |
+| [BIM](#bim-tools)                               | 51    | Buildings, rooms, IFC data, export   |
 | [CAM](#cam-tools)                               | 23    | CAM jobs, toolpaths, G-code          |
 | [Macros](#macro-tools)                          | 6     | Macro management                     |
 | [Utility](#utility-tools)                       | 7     | Undo/redo, parts library             |

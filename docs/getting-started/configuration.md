@@ -119,6 +119,11 @@ FREECAD_TOOL_GROUPS=bim
 Naming `bim` also makes the server send its building design guidance as MCP
 instructions, which clients such as OpenCode pass on to the model.
 
+OpenCode 2 lets the model call MCP tools from small scripts by default (Code
+Mode). The model then does not see the parameters of the tools up front, and some
+models guess them. Add `"codemode": false` to the server entry in
+`opencode.json` to offer the tools directly.
+
 ## Arbitrary Code Tools
 
 The `FREECAD_ALLOW_UNSAFE_CODE` setting defaults to `false`. The server does not

@@ -18,6 +18,10 @@ BIM_GUIDE = """# Building Design (BIM) Guidance
 Work step by step in the open document. Change what exists; never rebuild the
 building or write a script to make a small change.
 
+Read the parameters of a tool before you call it the first time. If tools are only
+reachable from code, look up the signature with `search` first. Never call a tool
+without arguments to find out what it needs.
+
 ## Conventions
 - Millimetres and degrees. "3.2 m" also works. Areas are in square metres.
 - Plan points are [x, y]. +Y is north, +X is east. With a grid, "B2" is a point.
