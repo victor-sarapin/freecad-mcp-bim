@@ -32,6 +32,7 @@ Example:
 """
 
 import argparse
+import asyncio
 import logging
 import os
 import secrets
@@ -182,35 +183,45 @@ async def lifespan(_server: MCPServer[Any]) -> AsyncIterator[None]:
             "Using socket bridge: %s:%d", config.socket_host, config.socket_port
         )
 
-    # A client starts this server once and may never retry, so do not exit when
-    # FreeCAD is not running yet: the socket bridge connects again on each request.
-    try:
+    # The socket bridge connects by itself on each request. So do not exit when
+    # FreeCAD is not running yet, and do not let the client wait: some give up
+    # after 5 seconds, and Windows takes seconds to refuse a connection.
+    first_contact = None
+    if config.mode == FreecadMode.SOCKET:
+        first_contact = asyncio.create_task(_log_freecad_version(_bridge))
+    else:
         await _bridge.connect()
         logger.info("FreeCAD bridge connected")
-    except ConnectionError as e:
-        if config.mode != FreecadMode.SOCKET:
-            raise
-        logger.warning("%s. Tools work once FreeCAD and its bridge run.", e)
+        await _log_freecad_version(_bridge)
 
-    # Log FreeCAD version
     try:
-        version = await _bridge.get_freecad_version()
+        yield
+    finally:
+        # Shutdown
+        if first_contact:
+            first_contact.cancel()
+            await asyncio.gather(first_contact, return_exceptions=True)
+        if _bridge:
+            logger.info("Disconnecting FreeCAD bridge...")
+            await _bridge.disconnect()
+            _bridge = None
+
+
+async def _log_freecad_version(bridge: Any) -> None:
+    """Log the version of FreeCAD, or that it cannot be reached yet."""
+    try:
+        version = await bridge.get_freecad_version()
         logger.info(
             "FreeCAD %s (GUI: %s)",
             version.get("version", "unknown"),
             "available" if version.get("gui_available") else "headless",
         )
     except Exception as e:
-        logger.warning("Could not get FreeCAD version: %s", e)
-
-    try:
-        yield
-    finally:
-        # Shutdown
-        if _bridge:
-            logger.info("Disconnecting FreeCAD bridge...")
-            await _bridge.disconnect()
-            _bridge = None
+        logger.warning(
+            "Could not get FreeCAD version: %s. "
+            "Tools work once FreeCAD and its bridge run.",
+            e,
+        )
 
 
 # Create the Robust MCP Server instance with lifespan

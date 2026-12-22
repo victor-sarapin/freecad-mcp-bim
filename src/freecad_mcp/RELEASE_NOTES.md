@@ -9,7 +9,8 @@
   the BIM addition and FreeCAD 26.3.
 - `FREECAD_TOOL_GROUPS` limits which tools the server offers.
 - In socket mode the server starts without FreeCAD and connects at the first
-  request, so the order in which you start them no longer matters.
+  request, so the order in which you start them no longer matters. It answers the
+  client at once, because some clients give up after 5 seconds.
 
 ## Version 0.8.1 (2026-12-16)
 

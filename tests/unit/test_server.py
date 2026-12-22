@@ -1,5 +1,6 @@
 """Tests for the main server module."""
 
+import asyncio
 import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -296,7 +297,6 @@ class TestLifespan:
                     signer=signer,
                 )
                 embedded.assert_not_called()
-                bridge.connect.assert_awaited_once()
             bridge.disconnect.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -321,12 +321,12 @@ class TestLifespan:
 
     @pytest.mark.asyncio
     async def test_socket_startup_waits_for_freecad(self) -> None:
-        """The server stays up when FreeCAD starts later; the bridge reconnects."""
+        """The server answers at once while FreeCAD is unreachable or slow."""
         import freecad_mcp.server as server_module
 
         bridge = AsyncMock()
-        bridge.connect.side_effect = ConnectionError("refused")
-        bridge.get_freecad_version.side_effect = ConnectionError("refused")
+        never = asyncio.Event()
+        bridge.get_freecad_version.side_effect = never.wait
         with (
             patch.dict(os.environ, {}, clear=True),
             patch.object(
@@ -336,8 +336,10 @@ class TestLifespan:
             ),
             patch("freecad_mcp.bridge.socket.SocketBridge", return_value=bridge),
         ):
-            async with server_module.lifespan(MagicMock()):
+            async with asyncio.timeout(1), server_module.lifespan(MagicMock()):
                 assert await server_module.get_bridge() is bridge
+                await asyncio.sleep(0)
+                bridge.get_freecad_version.assert_awaited_once()
         bridge.disconnect.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -458,7 +460,7 @@ class TestLifespan:
                     client_id="paired",
                     signer=signer,
                 )
-                mock_socket_bridge.connect.assert_called_once()
+                mock_socket_bridge.connect.assert_not_called()
 
             mock_socket_bridge.disconnect.assert_called_once()
 
