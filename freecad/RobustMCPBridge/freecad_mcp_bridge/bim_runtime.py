@@ -4911,6 +4911,16 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
                     RelatedBuildingElement=filling,
                 )
                 break
+    # So do the openings that cut a wall at a sloped roof.
+    for obj in expected:
+        roof = _roof_of(obj) if _type(obj) == "Wall" else None
+        wall = products.get(uids[obj.Name])
+        if roof is None or wall is None:
+            continue
+        for relation in wall.HasOpenings:
+            cut = relation.RelatedOpeningElement
+            if cut.Name == roof.Label and not cut.HasFillings:
+                cut.GlobalId = _stable_guid(f"{wall.GlobalId} {roof.Name} opening")
     # The project gets a new GlobalId in each export.
     document: Any = FreeCAD.ActiveDocument
     project = next(
