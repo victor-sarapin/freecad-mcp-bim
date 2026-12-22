@@ -311,6 +311,90 @@ async def test_moving_a_wall_keeps_the_rest(
     assert (await tools["bim_get_element"](id=walls[3])) == untouched
 
 
+async def test_walls_end_at_a_gable_roof(
+    tools: Tools, house: dict[str, Any], run: Run, tmp_path: Path
+) -> None:
+    """Gables are closed, follow the roof, and keep their shape in IFC."""
+    walls = await _walls(
+        tools,
+        house,
+        outline=[[0, 0], [8000, 0], [8000, 6000], [0, 6000]],
+        thickness=200,
+    )
+    inner = (
+        await _walls(
+            tools,
+            house,
+            walls=[{"start": [4000, 0], "end": [4000, 6000], "thickness": 200}],
+        )
+    )[0]
+    plain = [await run(_volume(w)) for w in walls]
+    made = await tools["bim_create_roof"](
+        kind="gable", angle=45, ridge="x", level=house["ground"]
+    )
+    roof = made["roof"]["id"]
+    assert sorted(made["fitted_walls"]) == sorted(walls)
+    # The underside starts at the outer top edge of the eaves walls.
+    details = [(await tools["bim_get_element"](id=w)) for w in walls]
+    assert "ends_at_roof" not in str(await tools["bim_get_element"](id=inner))
+    assert all("ends_at_roof" in str(d) for d in details)
+    raised = [await run(_volume(w)) for w in walls]
+    # Whole gables add a triangle of 6200 x 3100, eaves walls a wedge. Corner
+    # pieces belong to one of the two walls, so only the total is exact.
+    solid = (6200 * 3100 / 2) * 200 * 2 + 200 * 200 / 2 * 7800 * 2
+    assert sum(raised) - sum(plain) == pytest.approx(solid / 1e9, rel=0.01)
+    overlap = await run(
+        f"doc.getObject({walls[1]!r}).Shape.common(doc.getObject({roof!r}).Shape).Volume"
+    )
+    assert overlap < 1000
+
+    with pytest.raises(ToolError, match="reaches into"):
+        await tools["bim_add_opening"](
+            wall=walls[1], kind="window", center=700, width=1000, height=1500, sill=2500
+        )
+    window = await tools["bim_add_opening"](
+        wall=walls[1], kind="window", center=3000, width=1000, height=1200, sill=3200
+    )
+    assert not window["warnings"]
+
+    fitted = await tools["bim_fit_walls_to_roof"](roof=roof, walls=[inner])
+    assert fitted["walls"][0]["height"] == pytest.approx(5900, abs=1)
+
+    path = str(tmp_path / "gable.ifc")
+    report = await tools["bim_export_ifc"](file_path=path)
+    assert report["complete"] and report["valid"], report
+    sizes = await run(
+        "__import__('json').dumps([doc.getObject(n).Shape.Volume/1e9 "
+        f"for n in {walls!r}])"
+    )
+    import json
+
+    import ifcopenshell.geom
+    import ifcopenshell.util.shape
+
+    model = ifcopenshell.open(path)
+    settings = ifcopenshell.geom.settings()
+    exported = sorted(
+        ifcopenshell.util.shape.get_volume(
+            ifcopenshell.geom.create_shape(settings, w).geometry
+        )
+        for w in model.by_type("IfcWall")
+        if w.Name != "Wall 05"
+    )
+    assert exported == pytest.approx(sorted(json.loads(sizes)), rel=1e-3)
+
+    # A higher roof takes the walls along; a wall that leaves it is released.
+    await tools["bim_move"](ids=[roof], vector=[0, 0], dz=300)
+    data = str(await tools["bim_get_element"](id=inner))
+    assert "'height': 6200" in data
+    moved = await tools["bim_move_walls"](ids=[walls[1]], vector=[3000, 0])
+    assert "no longer completely under" in " ".join(moved["warnings"])
+    await tools["bim_delete"](ids=[roof])
+    for wall in (*walls, inner):
+        data = str(await tools["bim_get_element"](id=wall))
+        assert "'height': 2800" in data and "ends_at_roof" not in data
+
+
 async def test_structure_roof_and_stairs(
     tools: Tools, house: dict[str, Any], run: Run
 ) -> None:

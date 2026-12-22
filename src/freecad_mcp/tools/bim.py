@@ -355,7 +355,8 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
             name: New name.
             elevation: New elevation.
             height: New storey height.
-            resize_walls: Also resize walls that had the old storey height.
+            resize_walls: Also resize walls that had the old storey height, and
+                lift the roof on them.
             dry_run: Report the effect and undo it.
             doc_name: Document. Defaults to the active one.
         """
@@ -757,6 +758,7 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
         base: Length | None = None,
         ridge: Literal["x", "y"] | None = None,
         low_side: Side | None = None,
+        fit_walls: bool = True,
         level: str | None = None,
         name: str | None = None,
         dry_run: bool = False,
@@ -773,8 +775,29 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
             base: Height above the level. Defaults to the storey height.
             ridge: Direction of a gable's ridge. Defaults to the long side.
             low_side: Low side of a shed roof.
+            fit_walls: With outline "walls", raise the outer walls to the roof, so
+                that gables are closed.
             level: The top storey. Optional when there is one level.
             name: Name.
+            dry_run: Report the effect and undo it.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @tool
+    async def bim_fit_walls_to_roof(
+        roof: str,
+        walls: list[str] | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Raise walls to the underside of a sloped roof, such as gable walls.
+
+        The walls keep following the roof. To undo it for one wall, give it a height
+        with bim_update_wall. bim_create_roof already does this for outer walls.
+
+        Args:
+            roof: Roof id or name.
+            walls: Wall ids, also inner walls. Defaults to the outer walls below.
             dry_run: Report the effect and undo it.
             doc_name: Document. Defaults to the active one.
         """

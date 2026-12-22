@@ -782,6 +782,138 @@ def _place_opening(opening: Any, axis: _Axis, offset: float, sill: float) -> Non
         opening.Placement = target
 
 
+# A wall that ends at a sloped roof is as high as the ridge and FreeCAD cuts it
+# at the roof's underside. "McpHeight" keeps the height it had before.
+
+
+def _roof_of(wall: Any) -> Any:
+    """The sloped roof that cuts a wall, or None."""
+    cuts = getattr(wall, "Subtractions", None) or []
+    return next((o for o in cuts if _type(o) == "Roof"), None)
+
+
+def _own_height(wall: Any) -> float:
+    """Height of a wall without the part that was added up to a roof."""
+    return float(getattr(wall, "McpHeight", 0) or 0) or float(wall.Height)
+
+
+def _above_roof(roof: Any) -> Any:
+    """Everything from the underside of a roof upwards."""
+    space = roof.Proxy.getSubVolume(roof)
+    if space is None or space.isNull() or not space.Solids:
+        raise BimError(f"{roof.Name} ({roof.Label}) has no slope that walls can meet")
+    return space
+
+
+def _release_wall(wall: Any) -> None:
+    """Give a wall back its own height and a level top."""
+    roof = _roof_of(wall)
+    if roof is not None:
+        wall.Subtractions = [o for o in wall.Subtractions if o != roof]
+    if getattr(wall, "McpHeight", 0):
+        wall.Height, wall.McpHeight = wall.McpHeight, 0
+
+
+def _under_roof(axis: _Axis, roof: Any) -> bool:
+    """Whether a roof covers the whole wall in plan."""
+    face = _face(_footprint(axis), roof.Shape.BoundBox.ZMax + 1000)
+    return face.cut(_above_roof(roof)).Area < 5 * float(axis.wall.Width)
+
+
+def _fit_wall(axis: _Axis, roof: Any) -> bool:
+    """Let a wall end at the underside of a roof. False if nothing changed."""
+    wall, height = axis.wall, roof.Shape.BoundBox.ZMax - axis.z
+    if height < 10:
+        raise BimError(f"Wall {wall.Name} ({wall.Label}) is above {roof.Name}")
+    if _roof_of(wall) == roof and abs(float(wall.Height) - height) < 0.01:
+        return False
+    own = _own_height(wall)
+    _release_wall(wall)
+    _add_property(wall, "App::PropertyLength", "McpHeight", own)
+    wall.Height = height
+    wall.Subtractions = [*wall.Subtractions, roof]
+    return True
+
+
+def _meets_roof(axis: _Axis, info: dict[str, float], roof: Any) -> bool:
+    """Whether an opening reaches into or above the roof over its wall."""
+    left, right = info["offset"], info["offset"] + info["width"]
+    points = [
+        axis.start + axis.dir * along + axis.normal * across
+        for along, across in (
+            (left, axis.low),
+            (right, axis.low),
+            (right, axis.high),
+            (left, axis.high),
+        )
+    ]
+    body = _face(points, axis.z + info["sill"]).extrude(V(0, 0, info["height"]))
+    return float(body.common(_above_roof(roof)).Volume) > 1000
+
+
+def _refit_walls(doc: Any) -> list[str]:
+    """Keep walls and the roofs they end at together after a change."""
+    warnings, changed = [], False
+    for wall in [o for o in doc.Objects if _type(o) == "Wall"]:
+        roof, name = _roof_of(wall), f"{wall.Name} ({wall.Label})"
+        if roof is None or not getattr(wall, "McpHeight", 0):
+            if getattr(wall, "McpHeight", 0):  # the roof was deleted
+                _release_wall(wall)
+                changed = True
+            continue
+        axis = _need_axis(wall)
+        if not _under_roof(axis, roof):
+            warnings.append(
+                f"Wall {name} is no longer completely under {roof.Name}, so it has "
+                "its own height again"
+            )
+            _release_wall(wall)
+            changed = True
+            continue
+        changed = _fit_wall(axis, roof) or changed
+        warnings += [
+            f"{o.Name} ({o.Label}) in wall {name} reaches into {roof.Name}; make it "
+            "lower or move it"
+            for o in _openings_of(wall)
+            if _meets_roof(axis, _opening_info(o, axis), roof)
+        ]
+    if changed:
+        doc.recompute()
+    return warnings
+
+
+def _outer_axes(level: Any) -> list[_Axis]:
+    """Walls that have a side on the outline of the level."""
+    outline = _walls_outline(level)
+    edges = [(p, outline[(i + 1) % len(outline)]) for i, p in enumerate(outline)]
+
+    def outside(axis: _Axis) -> bool:
+        first, last = sorted(axis.along(p) for p in _trimmed(axis))
+        for a, b in edges:
+            low, high = sorted((axis.along(a), axis.along(b)))
+            if min(high, last) - max(low, first) > axis.high - axis.low and any(
+                abs(axis.across(a) - side) < TOL and abs(axis.across(b) - side) < TOL
+                for side in (axis.low, axis.high)
+            ):
+                return True
+        return False
+
+    return [axis for axis in _level_axes(level) if outside(axis)]
+
+
+def _fit_outer_walls(level: Any, roof: Any) -> list[Any]:
+    """Fit the outer walls under a roof that are high enough to meet it."""
+    lowest = _above_roof(roof).BoundBox.ZMin
+    axes = [
+        axis
+        for axis in _outer_axes(level)
+        if axis.z + _own_height(axis.wall) > lowest - TOL and _under_roof(axis, roof)
+    ]
+    for axis in axes:
+        _fit_wall(axis, roof)
+    return [axis.wall for axis in axes]
+
+
 def _check_opening(axis: _Axis, info: dict[str, float], ignore: Any = None) -> None:
     """Refuse an opening that leaves the wall or overlaps another one."""
     a, b = _trimmed(axis)
@@ -798,6 +930,12 @@ def _check_opening(axis: _Axis, info: dict[str, float], ignore: Any = None) -> N
         raise BimError(
             f"The opening reaches from {info['sill']:.0f} to "
             f"{info['sill'] + info['height']:.0f} mm, but the wall is {height:.0f} mm high"
+        )
+    roof = _roof_of(axis.wall)
+    if roof is not None and _meets_roof(axis, info, roof):
+        raise BimError(
+            f"The opening reaches into {roof.Name} ({roof.Label}), where wall "
+            f"{axis.wall.Name} ends; make it lower or move it towards the ridge"
         )
     taken = []
     clash = False
@@ -932,7 +1070,9 @@ def update_wall(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     if "thickness" in args:
         wall.Width = _positive(args["thickness"], "thickness")
     if "height" in args:
-        wall.Height = _positive(args["height"], "height")
+        height = _positive(args["height"], "height")
+        _release_wall(wall)  # a wall with a height of its own ends below the roof
+        wall.Height = height
     if "align" in args:
         _set_enum(wall, "Align", args["align"])
     if args.get("name"):
@@ -1205,8 +1345,20 @@ def update_level(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         level.Height = _positive(args["height"], "height")
         if args.get("resize_walls", True):
             for obj in level.Group:
-                if _type(obj) == "Wall" and abs(float(obj.Height) - old_height) < TOL:
-                    obj.Height = level.Height
+                if _type(obj) == "Wall" and abs(_own_height(obj) - old_height) < TOL:
+                    fitted = bool(getattr(obj, "McpHeight", 0))
+                    setattr(obj, "McpHeight" if fitted else "Height", level.Height)
+                elif _type(obj) == "Roof" or getattr(obj, "McpKind", "") == "roof":
+                    # A roof that lies on the walls goes up and down with them.
+                    if getattr(obj, "McpOutline", ""):
+                        bottom = json.loads(obj.McpOutline)["z"] - float(obj.Height)
+                    elif hasattr(obj.Base, "Points"):
+                        bottom = obj.Base.Placement.multVec(obj.Base.Points[0]).z
+                    else:
+                        continue
+                    if abs(bottom - _elevation(level) - old_height) < TOL:
+                        change = float(level.Height) - old_height
+                        _translate(obj, V(0, 0, change))
     if "elevation" in args:
         shift = _length(args["elevation"], "elevation") - _elevation(level)
         before = {
@@ -1717,7 +1869,41 @@ def create_roof(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
                 "FreeCAD cannot build a hip roof on this outline; use a flat roof, "
                 "or one roof for each wing"
             )
-    return {"roof": _describe(roof)}
+    result = {"roof": _describe(roof)}
+    if args.get("fit_walls", True) and args.get("outline", "walls") == "walls":
+        result["fitted_walls"] = [w.Name for w in _fit_outer_walls(level, roof)]
+        doc.recompute()
+    return result
+
+
+@_operation("fit_walls_to_roof", changes=True)
+def fit_walls_to_roof(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Raise walls to the underside of a sloped roof and cut them there."""
+    roof = _find(doc, args.get("roof"))
+    if _type(roof) != "Roof":
+        hint = "; walls below a flat roof already meet it" if _kind(roof) else ""
+        raise BimError(f"{roof.Name} is not a sloped roof{hint}")
+    if args.get("walls"):
+        axes = [_need_axis(_find(doc, n)) for n in args["walls"]]
+        for axis in axes:
+            if not _under_roof(axis, roof):
+                raise BimError(
+                    f"Wall {axis.wall.Name} ({axis.wall.Label}) is not completely "
+                    f"under {roof.Name}"
+                )
+            _fit_wall(axis, roof)
+        walls = [axis.wall for axis in axes]
+    else:
+        level = _level_of(roof)
+        if level is None:
+            raise BimError(f"{roof.Name} is on no level; pass the walls")
+        walls = _fit_outer_walls(level, roof)
+        if not walls:
+            raise BimError(
+                f"No outer wall of {level.Label} reaches {roof.Name}; pass the walls"
+            )
+    _rejoin(doc, [_need_axis(w) for w in walls])
+    return {"walls": [_describe(w) for w in walls]}
 
 
 def _hip_runs(points: list[Any]) -> list[float]:
@@ -3038,6 +3224,10 @@ def _describe(obj: Any) -> dict[str, Any]:
         axis = _axis(obj)
         data["thickness"] = _r(obj.Width)
         data["height"] = _r(obj.Height)
+        roof = _roof_of(obj)
+        if roof is not None and not obj.Shape.isNull():
+            data["height"] = _r(obj.Shape.BoundBox.ZLength)  # at the highest point
+            data["ends_at_roof"] = roof.Name
         if axis:
             data |= {
                 "start": _xy(axis.start),
@@ -3396,10 +3586,10 @@ def get_quantities(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
             holes = sum(float(o.Width) * float(o.Height) for o in _openings_of(obj))
             length = a.distanceToPoint(b)
             row["length_m"] = row.get("length_m", 0) + length / 1000
-            row["net_side_area_m2"] = (
-                row.get("net_side_area_m2", 0)
-                + (length * float(obj.Height) - holes) / 1e6
-            )
+            side = length * float(obj.Height) - holes
+            if _roof_of(obj) is not None:
+                side = obj.Shape.Volume / float(obj.Width)
+            row["net_side_area_m2"] = row.get("net_side_area_m2", 0) + side / 1e6
         elif kind == "opening":
             row["area_m2"] = (
                 row.get("area_m2", 0) + float(obj.Width) * float(obj.Height) / 1e6
@@ -3726,6 +3916,8 @@ def copy(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
             _hide(new)
     for source in objects:
         new = pairs[source.Name]
+        if _roof_of(new) not in (None, *copies):
+            _release_wall(new)  # the roof of the original is not above the copy
         level = target or _level_of(source)
         old = _level_of(source)
         shift = V(vector.x, vector.y, 0)
@@ -4705,7 +4897,8 @@ _ARGUMENTS = {
     "create_frame": "path closed profile width height level name",
     "create_rebar": "host kind face amount spacing diameter cover direction name",
     "update_structure": "id profile outline holes thickness top_offset start end top point width depth height rotation name expected_revision",
-    "create_roof": "kind outline angle thickness overhang base ridge low_side level name",
+    "create_roof": "kind outline angle thickness overhang base ridge low_side fit_walls level name",
+    "fit_walls_to_roof": "roof walls",
     "create_stairs": "start direction width length height steps railings level name",
     "move": "ids vector dz",
     "copy": "ids vector to_level from_level",
@@ -4986,7 +5179,7 @@ def _run_change(
     try:
         result = function(doc, args)
         doc.recompute()
-        warnings = _refresh_spaces(doc)
+        warnings = [*_refit_walls(doc), *_refresh_spaces(doc)]
         now_broken = {n: o for n, o in _broken(doc).items() if n not in broken}
         if now_broken:
             names = ", ".join(f"{n} ({o.Label})" for n, o in now_broken.items())
