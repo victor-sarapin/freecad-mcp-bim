@@ -463,6 +463,13 @@ changed or deleted. Lengths are millimetres ("3.2 m" also works), plan points ar
 | `bim_create_beam`           | Create a rectangular beam                                                |
 | `bim_update_structure`      | Change a slab, flat roof, column or beam in place                        |
 | `bim_create_roof`           | Create a roof. To change its shape, delete it and create it again        |
+| `bim_create_pipe`           | Create a pipe or duct along a path, with a fitting at each bend          |
+| `bim_create_equipment`      | Create a device as a box with its real size and IFC class                |
+| `bim_create_curtain_wall`   | Create a glass wall with mullions. It does not join or bound rooms       |
+| `bim_create_panel`          | Create a thin plate, flat or standing                                    |
+| `bim_create_truss`          | Create a truss with two chords and diagonal rods                         |
+| `bim_create_frame`          | Create a member along a path, such as a steel portal or an edge trim     |
+| `bim_create_rebar`          | Reinforce a rectangular beam, column or slab. It follows later changes   |
 | `bim_create_stairs`         | Create a straight flight of stairs up from a level                       |
 | `bim_move`                  | Move elements by [dx, dy] and dz                                         |
 | `bim_copy`                  | Copy elements by a vector or to another level                            |
@@ -475,8 +482,19 @@ changed or deleted. Lengths are millimetres ("3.2 m" also works), plan points ar
 | `bim_export_ifc`            | Export the building to an IFC file, read it back and check it            |
 | `bim_validate_ifc`          | Check an IFC file against its schema and count its elements              |
 
-All tools that change something accept `dry_run`. `bim_export_ifc` reads the file
-back, compares it with the document and checks it against the IFC schema.
+All tools that change something accept `dry_run`. Their `changes` list the old
+and new values, and mark elements that changed only as a consequence with
+`indirect`. `bim_export_ifc` reads the file back, compares it with the document
+and checks it against the IFC schema. `bim_validate_ifc(strict=true)` also checks
+the rules of the IFC standard.
+
+Columns, beams and frames accept standard profiles such as `HEA200` or `IPE300`;
+`bim_get_capabilities` lists the families. Pipes, trusses, frames, panels and
+curtain walls cannot be reshaped in place: delete them and create them again.
+
+If FreeCAD stops responding, look at `robust-mcp-bridge-activity.log` in
+FreeCAD's user data folder. It lists the BIM operations and permission windows,
+and after 20 seconds without a response also where FreeCAD is stuck.
 
 Opening IFC files for editing and FreeCAD's native IFC mode are not supported:
 FreeCAD 26.3 cannot do either with the IfcOpenShell version it includes.

@@ -12,9 +12,11 @@ import unicodedata
 from typing import TYPE_CHECKING, Any
 
 if __package__:
+    from .activity_log import activity
     from .approval import ApprovalState
     from .qt_compat import load_qt_core_widgets
 else:
+    from activity_log import activity  # type: ignore[import-not-found,no-redef]
     from approval import ApprovalState  # type: ignore[import-not-found,no-redef]
     from qt_compat import load_qt_core_widgets  # type: ignore[import-not-found,no-redef]
 
@@ -372,7 +374,12 @@ class ReviewDialogController:
             )
             self._request = request
             self._dialog = dialog
+            activity.note(f"permission window opened ({request.payload.action})")
             dialog.open()
+            # The main window ignores clicks until this is answered, which looks
+            # like a freeze when the dialog is hidden behind another program.
+            dialog.raise_()
+            load_qt_core_widgets()[1].QApplication.alert(dialog)
         except Exception:
             self._coordinator.cancel(request)
             self._dispose_dialog()
@@ -381,6 +388,7 @@ class ReviewDialogController:
         dialog, self._dialog = self._dialog, None
         self._request = None
         if dialog is not None:
+            activity.note("permission window done")
             dialog.reject()
             dialog.deleteLater()
 

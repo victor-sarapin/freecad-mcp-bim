@@ -49,9 +49,14 @@ if TYPE_CHECKING:
     from .authentication import BridgeAuthenticator
 
 if __package__:
+    from .activity_log import activity, describe_error
     from .qt_compat import get_host_qt_binding, load_qt_core, load_qt_core_widgets
     from .startup_policy import is_console_invocation
 else:
+    from activity_log import (  # type: ignore[import-not-found, no-redef]
+        activity,
+        describe_error,
+    )
     from qt_compat import (  # type: ignore[import-not-found, no-redef]
         get_host_qt_binding,
         load_qt_core,
@@ -942,6 +947,7 @@ class FreecadMCPPlugin:
 
         # Stop status timer - use shiboken.delete() for immediate destruction
         if self._status_timer:
+            activity.close()
             timer = self._status_timer
             self._status_timer = None  # Clear reference first
             with contextlib.suppress(Exception):
@@ -1044,9 +1050,16 @@ class FreecadMCPPlugin:
         if QtCore is None:
             return
 
+        with contextlib.suppress(Exception):
+            activity.open(FreeCAD.getUserAppDataDir())
+            if activity.path:
+                FreeCAD.Console.PrintMessage(f"MCP activity log: {activity.path}\n")
+        activity.alive()
+
         # Create timer for status updates
         timer = QtCore.QTimer()
         timer.timeout.connect(self._update_status_widget)
+        timer.timeout.connect(activity.alive)
         timer.start(STATUS_UPDATE_INTERVAL_MS)
         self._status_timer = timer
 
@@ -1065,6 +1078,7 @@ class FreecadMCPPlugin:
                 self._status_timer.timeout.disconnect()
                 self._status_timer.deleteLater()
             self._status_timer = None
+            activity.close()
 
         if _freecad_gui_up():
             self._remove_standalone_warning()
@@ -1588,12 +1602,19 @@ class FreecadMCPPlugin:
         """Load the installed BIM implementation only when it is requested."""
         if __package__:
             from .bim_runtime import dispatch
-
-            return dispatch(version, operation, args)
         else:
-            from bim_runtime import dispatch as standalone_dispatch
-
-            return standalone_dispatch(version, operation, args)
+            from bim_runtime import dispatch  # type: ignore[import-not-found,no-redef]
+        name = str(operation)[:60]
+        activity.note(f"{name} started")
+        start = time.perf_counter()
+        outcome = "finished"
+        try:
+            return dispatch(version, operation, args)
+        except BaseException as error:
+            outcome = f"failed ({describe_error(error)})"
+            raise
+        finally:
+            activity.note(f"{name} {outcome} in {time.perf_counter() - start:.1f} s")
 
     def _execute_code_sync(
         self,

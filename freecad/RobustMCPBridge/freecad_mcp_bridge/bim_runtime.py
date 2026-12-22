@@ -22,15 +22,20 @@ Targets FreeCAD 26.3.
 
 from __future__ import annotations
 
+import ast
 import base64
+import difflib
 import hashlib
 import io
 import itertools
 import json
 import math
 import re
+import sys
+import types
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
+from inspect import signature
 from typing import TYPE_CHECKING, Any
 
 import FreeCAD
@@ -42,6 +47,7 @@ BIM_API_VERSION = 1
 TOL = 0.5  # mm; points closer than this are the same corner
 PROP_GROUP = "MCP"
 MAX_LIST = 200
+MAX_DETAILS = 40  # elements in a change report with old and new values
 
 V = FreeCAD.Vector
 
@@ -114,6 +120,10 @@ def _xy(point: Any) -> list[float]:
     return [_r(point.x), _r(point.y)]
 
 
+def _xyz(point: Any) -> list[float]:
+    return [_r(point.x), _r(point.y), _r(point.z)]
+
+
 def _find(doc: Any, ref: Any) -> Any:
     """Find an object by id (internal name) or by unique label."""
     if not isinstance(ref, str) or not ref:
@@ -151,12 +161,21 @@ _KINDS = {
     "Stairs": "stairs",
     "Space": "space",
     "Component": "fixed_shape",
+    "PipeConnector": "fitting",
+    "Equipment": "equipment",
+    "CurtainWall": "curtain_wall",
+    "Panel": "panel",
+    "Truss": "truss",
+    "Frame": "frame",
+    "Rebar": "rebar",
 }
 
 
 def _kind(obj: Any) -> str | None:
     """Kind of a building element, or None for helpers and containers."""
     kind = _KINDS.get(_type(obj))
+    if _type(obj) == "Pipe":  # stair railings are pipes too
+        return "other" if _ifc(obj) == "IfcRailing" else "pipe"
     if kind is None and _is_container(obj) is None and _ifc(obj):
         return "other"
     return kind
@@ -821,7 +840,8 @@ def _move_axes(
         _set_axis(axis.wall, start, end, axis.z)
     for level in levels.values():
         _join_level(level)
-    doc.recompute()
+    # Axes and openings are read from properties, so one recompute at the end is
+    # enough. It is by far the slowest step and blocks FreeCAD's window.
     for name, items in kept.items():
         if not items:
             continue
@@ -1260,6 +1280,45 @@ def _structure(profile: Any, ifc_type: str, label: str, **sizes: float) -> Any:
     return obj
 
 
+def _profile(doc: Any, name: Any) -> Any:
+    """A standard profile, such as HEA200, as the base of a column or beam."""
+    import Arch
+    import ArchProfile
+
+    presets = {str(p[2]).lower(): p for p in ArchProfile.readPresets()}
+    wanted = str(name).lower().replace(" ", "")
+    found = presets.get(wanted) or presets.get(str(name).lower())
+    if found is None:
+        near = difflib.get_close_matches(wanted, presets, n=8, cutoff=0.5)
+        hint = f"; similar: {', '.join(presets[n][2] for n in near)}" if near else ""
+        raise BimError(f"No standard profile {name!r}{hint}")
+    base = Arch.makeProfile(found)
+    base.Label = f"{found[2]} profile"
+    _hide(base)
+    doc.recompute([base])
+    return base
+
+
+def _with_profile(doc: Any, name: Any, ifc_type: str, label: str, length: float) -> Any:
+    base = _profile(doc, name)
+    obj = _structure(base, ifc_type, label, height=length)
+    obj.Normal = V(0, 0, 1)
+    _add_property(
+        obj, "App::PropertyString", "McpProfile", base.Label.removesuffix(" profile")
+    )
+    return obj
+
+
+def _change_profile(doc: Any, obj: Any, name: Any) -> None:
+    if not getattr(obj, "McpProfile", ""):
+        raise BimError(f"{obj.Name} is rectangular; delete it and create it again")
+    old, base = obj.Base, _profile(doc, name)
+    obj.Base = base
+    obj.McpProfile = base.Label.removesuffix(" profile")
+    if not old.InList:
+        doc.removeObject(old.Name)
+
+
 def _count_label(doc: Any, ifc: str, word: str, args: dict[str, Any]) -> str:
     count = sum(1 for o in doc.Objects if _ifc(o) == ifc) + 1
     return str(args.get("name") or f"{word} {count:02d}")
@@ -1346,14 +1405,21 @@ def create_column(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     result = []
     for i, value in enumerate(points):
         point = _point(doc, value, f"points[{i}]")
-        column = _structure(
-            None,
-            "Column",
-            _count_label(doc, "IfcColumn", "Column", args if len(points) == 1 else {}),
-            length=_positive(args.get("width", 300), "width"),
-            width=_positive(args.get("depth", args.get("width", 300)), "depth"),
-            height=_positive(args.get("height") or _level_height(level), "height"),
+        label = _count_label(
+            doc, "IfcColumn", "Column", args if len(points) == 1 else {}
         )
+        height = _positive(args.get("height") or _level_height(level), "height")
+        if args.get("profile"):
+            column = _with_profile(doc, args["profile"], "Column", label, height)
+        else:
+            column = _structure(
+                None,
+                "Column",
+                label,
+                length=_positive(args.get("width", 300), "width"),
+                width=_positive(args.get("depth", args.get("width", 300)), "depth"),
+                height=height,
+            )
         column.Placement = FreeCAD.Placement(
             V(point.x, point.y, _elevation(level)),
             FreeCAD.Rotation(V(0, 0, 1), _angle(args.get("rotation", 0), "rotation")),
@@ -1373,24 +1439,44 @@ def create_beam(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     end = _point(doc, args.get("end"), "end")
     if start.distanceToPoint(end) < 10:
         raise BimError("A beam must be at least 10 mm long")
-    depth = _positive(args.get("height", 300), "height")
-    beam = _structure(
-        None,
-        "Beam",
-        _count_label(doc, "IfcBeam", "Beam", args),
-        length=start.distanceToPoint(end),
-        width=_positive(args.get("width", 200), "width"),
-        height=depth,
-    )
+    label = _count_label(doc, "IfcBeam", "Beam", args)
+    if args.get("profile"):
+        length = start.distanceToPoint(end)
+        beam = _with_profile(doc, args["profile"], "Beam", label, length)
+    else:
+        beam = _structure(
+            None,
+            "Beam",
+            label,
+            length=start.distanceToPoint(end),
+            width=_positive(args.get("width", 200), "width"),
+            height=_positive(args.get("height", 300), "height"),
+        )
     top = _length(args.get("top", _level_height(level)), "top")
-    _place_beam(beam, start, end, _elevation(level) + top - depth / 2)
+    _place_beam(beam, start, end, _elevation(level) + top - _beam_depth(beam) / 2)
     _predefined(beam, "BEAM")
     _assign(beam, level)
     doc.recompute()
     return {"beam": _describe(beam)}
 
 
+def _beam_depth(beam: Any) -> float:
+    if getattr(beam, "McpProfile", ""):
+        return float(beam.Base.Shape.BoundBox.YLength)
+    return float(beam.Height)
+
+
 def _place_beam(beam: Any, start: Any, end: Any, z: float) -> None:
+    if getattr(beam, "McpProfile", ""):
+        # The profile lies in the local XY plane and is extruded along local Z.
+        along = end - start
+        side = V(-along.y, along.x, 0)
+        beam.Height = along.Length
+        beam.Placement = FreeCAD.Placement(
+            V(start.x, start.y, z),
+            FreeCAD.Rotation(side, V(0, 0, 1), along, "ZYX"),
+        )
+        return
     beam.Length = start.distanceToPoint(end)
     beam.Placement = FreeCAD.Placement(
         V(start.x, start.y, z), FreeCAD.Rotation(V(1, 0, 0), end - start)
@@ -1413,6 +1499,9 @@ def update_structure(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         "column": {"point", "width", "depth", "height", "rotation"},
         "beam": {"start", "end", "width", "height", "top"},
     }
+    if getattr(obj, "McpProfile", ""):
+        allowed["column"] = {"point", "height", "rotation", "profile"}
+        allowed["beam"] = {"start", "end", "top", "profile"}
     allowed["roof"] = allowed["slab"]
     given = set(args) - {"id", "expected_revision", "name"}
     if given - allowed[kind]:
@@ -1444,6 +1533,8 @@ def update_structure(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         obj.McpOutline = json.dumps(data)
         _slab_shape(obj)
     elif kind == "column":
+        if "profile" in args:
+            _change_profile(doc, obj, args["profile"])
         for key, prop in (
             ("width", "Length"),
             ("depth", "Width"),
@@ -1460,7 +1551,9 @@ def update_structure(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
             )
     else:
         start, end = _beam_ends(obj)
-        z = obj.Placement.Base.z + float(obj.Height) / 2
+        z = obj.Placement.Base.z + _beam_depth(obj) / 2
+        if "profile" in args:
+            _change_profile(doc, obj, args["profile"])
         if "top" in args:
             z = base_z + _length(args["top"], "top")
         if "width" in args:
@@ -1473,14 +1566,18 @@ def update_structure(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
             end = _point(doc, args["end"], "end")
         if start.distanceToPoint(end) < 10:
             raise BimError("A beam must be at least 10 mm long")
-        _place_beam(obj, start, end, z - float(obj.Height) / 2)
+        _place_beam(obj, start, end, z - _beam_depth(obj) / 2)
     doc.recompute()
+    _fit_rebars(obj)
     return {kind: _describe(obj)}
 
 
 def _beam_ends(beam: Any) -> tuple[Any, Any]:
     a = beam.Placement.multVec(V(0, 0, 0))
-    b = beam.Placement.multVec(V(float(beam.Length), 0, 0))
+    if getattr(beam, "McpProfile", ""):
+        b = beam.Placement.multVec(V(0, 0, float(beam.Height)))
+    else:
+        b = beam.Placement.multVec(V(float(beam.Length), 0, 0))
     return V(a.x, a.y, 0), V(b.x, b.y, 0)
 
 
@@ -1639,6 +1736,465 @@ def _offset_outline(points: list[Any], distance: float) -> list[Any]:
         middle = n1 + n2
         result.append(point + middle * (distance * 2 / middle.dot(middle)))
     return result
+
+
+# ---------------------------------------------------------------------------
+# Pipes, equipment and advanced structure
+# ---------------------------------------------------------------------------
+
+# What each tool makes. These are the IFC classes that the export writes.
+_CLASSES = {
+    "create_pipe": "IfcPipeSegment and IfcPipeFitting, or IfcDuctSegment and IfcDuctFitting",
+    "create_equipment": "the class you pass, such as IfcSanitaryTerminal or IfcBoiler",
+    "create_curtain_wall": "IfcCurtainWall",
+    "create_panel": "IfcPlate",
+    "create_truss": "IfcElementAssembly",
+    "create_frame": "IfcMember",
+    "create_rebar": "IfcReinforcingBar",
+}
+
+
+def _path(doc: Any, value: Any, level: Any) -> list[Any]:
+    """Points [x, y] or [x, y, z above the level], in global coordinates."""
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        raise BimError("path needs at least two points [x, y, z]")
+    points = []
+    for i, item in enumerate(value):
+        z = 0.0
+        if isinstance(item, (list, tuple)) and len(item) == 3:
+            z = _length(item[2], f"path[{i}] z")
+            item = list(item[:2])  # noqa: PLW2901
+        point = _point(doc, item, f"path[{i}]")
+        points.append(V(point.x, point.y, _elevation(level) + z))
+        if i and points[i].distanceToPoint(points[i - 1]) < 1:
+            raise BimError(f"path[{i}] is the same point as the one before it")
+    return points
+
+
+def _line(points: list[Any], label: str, *, closed: bool = False) -> Any:
+    """A hidden wire through points in space, as a base for other objects."""
+    import Draft
+
+    wire = Draft.make_wire(points, closed=closed, face=False)
+    wire.Label = label
+    _hide(wire)
+    return wire
+
+
+def _pipe_ends(pipe: Any) -> tuple[Any, Any] | None:
+    points = getattr(pipe.Base, "Points", None) if pipe.Base else None
+    if not points:
+        return None
+    a, b = points[0], points[-1]
+    move = pipe.Base.Placement.multVec
+    return move(a), move(b)
+
+
+def _fittings(pipe: Any) -> list[Any]:
+    if _type(pipe) != "Pipe":
+        return []
+    return [o for o in pipe.InList if _type(o) == "PipeConnector"]
+
+
+@_operation("create_pipe", changes=True)
+def create_pipe(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Create a pipe or duct along a path, with a fitting at each bend."""
+    import Arch
+
+    level = _level(doc, args.get("level"))
+    points = _path(doc, args.get("path"), level)
+    kind = args.get("kind", "pipe")
+    if kind not in ("pipe", "duct"):
+        raise BimError("kind must be pipe or duct")
+    rectangular = args.get("width") is not None or args.get("height") is not None
+    if rectangular and args.get("diameter") is not None:
+        raise BimError("Pass diameter, or width and height, not both")
+    if rectangular:
+        if args.get("width") is None or args.get("height") is None:
+            raise BimError("A rectangular duct needs width and height")
+        width = _positive(args["width"], "width")
+        height = _positive(args["height"], "height")
+        size = max(width, height)
+    else:
+        default = 200 if kind == "duct" else 50
+        size = _positive(args.get("diameter") or default, "diameter")
+    wall = _length(args.get("wall_thickness", 0), "wall_thickness", minimum=0)
+    if wall * 2 >= (min(width, height) if rectangular else size):
+        raise BimError("wall_thickness leaves no space inside")
+    # Each bend takes a piece of the straight parts on both sides of it.
+    taken = [0.0] * len(points)
+    for i in range(1, len(points) - 1):
+        a, b = points[i - 1] - points[i], points[i + 1] - points[i]
+        angle = a.getAngle(b)
+        if angle < math.radians(20):
+            raise BimError(f"The bend at path[{i}] is too sharp")
+        if angle < math.pi - 1e-3:
+            taken[i] = size * math.tan((math.pi - angle) / 2)
+    for i in range(len(points) - 1):
+        length = points[i].distanceToPoint(points[i + 1])
+        if length < taken[i] + taken[i + 1] + 1:
+            raise BimError(
+                f"The part from path[{i}] to path[{i + 1}] is {length:.0f} mm, but its "
+                f"bends need {taken[i] + taken[i + 1]:.0f} mm; move the points apart"
+            )
+    word = "Duct" if kind == "duct" else "Pipe"
+    name = _count_label(doc, f"Ifc{word}Segment", word, args)
+    pipes, fittings = [], []
+    for i in range(len(points) - 1):
+        label = name if len(points) == 2 else f"{name}.{i + 1}"
+        pipe = Arch.makePipe(_line(points[i : i + 2], f"{label} axis"))
+        pipe.Label = label
+        if rectangular:
+            pipe.ProfileType = "Rectangle"
+            pipe.Width, pipe.Height = width, height
+        else:
+            pipe.Diameter = size
+        pipe.WallThickness = wall
+        _set_enum(pipe, "IfcType", f"{word} Segment")
+        _predefined(pipe)
+        _assign(pipe, level)
+        pipes.append(pipe)
+    doc.recompute()
+    for i in range(1, len(points) - 1):
+        if not taken[i]:
+            continue  # straight on
+        fitting = Arch.makePipeConnector([pipes[i - 1], pipes[i]], radius=size)
+        fitting.Label = f"{name} bend {i}"
+        _set_enum(fitting, "IfcType", f"{word} Fitting")
+        _predefined(fitting)
+        _assign(fitting, level)
+        fittings.append(fitting)
+    doc.recompute()
+    return {
+        "pipes": [_describe(p) for p in pipes],
+        "fittings": [f.Name for f in fittings],
+    }
+
+
+@_operation("create_equipment", changes=True)
+def create_equipment(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Create a box that stands for a device, with its real size and IFC class."""
+    import Arch
+    import Part
+
+    level = _level(doc, args.get("level"))
+    point = _point(doc, args.get("point"), "point")
+    size = args.get("size")
+    if not isinstance(size, (list, tuple)) or len(size) != 3:
+        raise BimError("size must be [width, depth, height]")
+    x, y, z = (_positive(v, f"size[{i}]") for i, v in enumerate(size))
+    ifc_class = str(args.get("ifc_class") or "")
+    word = re.sub(r"(?<!^)(?=[A-Z])", " ", ifc_class.removeprefix("Ifc"))
+    label = _count_label(doc, ifc_class, word, args)
+    base = doc.addObject("Part::Feature", "EquipmentShape")
+    base.Label = f"{label} shape"
+    base.Shape = Part.makeBox(x, y, z, V(-x / 2, -y / 2, 0))
+    _hide(base)
+    item = Arch.makeEquipment(base)
+    item.Label = label
+    item.Placement = FreeCAD.Placement(
+        V(
+            point.x,
+            point.y,
+            _elevation(level) + _length(args.get("base", 0), "base"),
+        ),
+        FreeCAD.Rotation(V(0, 0, 1), _angle(args.get("rotation", 0), "rotation")),
+    )
+    set_ifc_class(doc, {"ids": [item.Name], "ifc_class": ifc_class})
+    _add_property(item, "App::PropertyString", "McpKind", "equipment")
+    _assign(item, level)
+    doc.recompute()
+    return {"equipment": _describe(item)}
+
+
+@_operation("create_curtain_wall", changes=True)
+def create_curtain_wall(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Create a glass wall with vertical and horizontal mullions."""
+    import Arch
+
+    level = _level(doc, args.get("level"))
+    start = _point(doc, args.get("start"), "start")
+    end = _point(doc, args.get("end"), "end")
+    length = start.distanceToPoint(end)
+    if length < 100:
+        raise BimError("A curtain wall must be at least 100 mm long")
+    height = _positive(args.get("height") or _level_height(level), "height")
+    up = V(0, 0, _elevation(level) + _length(args.get("base", 0), "base"))
+    mullion = _positive(args.get("mullion", 50), "mullion")
+    panel_width = _positive(args.get("panel_width", 1200), "panel_width")
+    panel_height = _positive(args.get("panel_height") or height, "panel_height")
+    if min(panel_width, panel_height) <= mullion:
+        raise BimError("The panels must be larger than the mullions")
+    label = _count_label(doc, "IfcCurtainWall", "Curtain wall", args)
+    wall = Arch.makeCurtainWall(_line([start + up, end + up], f"{label} axis"))
+    wall.Label = label
+    wall.Height = height
+    wall.VerticalSections = max(1, math.ceil(length / panel_width - 1e-6))
+    wall.HorizontalSections = max(1, math.ceil(height / panel_height - 1e-6))
+    for name in ("Vertical", "Horizontal"):
+        setattr(wall, f"{name}MullionWidth", mullion)
+        setattr(wall, f"{name}MullionHeight", mullion)
+    _set_enum(wall, "IfcType", "Curtain Wall")
+    _predefined(wall)
+    _assign(wall, level)
+    doc.recompute()
+    return {
+        "curtain_wall": {
+            **_describe(wall),
+            "columns": int(wall.VerticalSections),
+            "rows": int(wall.HorizontalSections),
+        }
+    }
+
+
+@_operation("create_panel", changes=True)
+def create_panel(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Create a thin plate, flat in plan or standing on a line."""
+    import Arch
+
+    level = _level(doc, args.get("level"))
+    z = _elevation(level) + _length(args.get("base", 0), "base")
+    thickness = _positive(args.get("thickness", 18), "thickness")
+    standing = args.get("start") is not None or args.get("end") is not None
+    if standing == (args.get("outline") is not None):
+        raise BimError(
+            "Pass outline for a flat panel, or start, end and height for a standing one"
+        )
+    if standing:
+        start = _point(doc, args.get("start"), "start")
+        end = _point(doc, args.get("end"), "end")
+        if start.distanceToPoint(end) < 1:
+            raise BimError("start and end are the same point")
+        height = _positive(args.get("height") or _level_height(level), "height")
+        low, high = V(0, 0, z), V(0, 0, z + height)
+        import Part
+
+        corners = [start + low, end + low, end + high, start + high]
+        face = Part.Face(Part.makePolygon([*corners, corners[0]]))
+    else:
+        face = _face(_outline(doc, args["outline"]), z)
+    label = _count_label(doc, "IfcPlate", "Panel", args)
+    base = doc.addObject("Part::Feature", "PanelOutline")
+    base.Label = f"{label} outline"
+    base.Shape = face
+    _hide(base)
+    panel = Arch.makePanel(base, thickness=thickness)
+    panel.Label = label
+    _set_enum(panel, "IfcType", "Plate")
+    _predefined(panel)
+    _assign(panel, level)
+    doc.recompute()
+    return {"panel": _describe(panel)}
+
+
+@_operation("create_truss", changes=True)
+def create_truss(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Create a truss with two chords and diagonal rods between two points."""
+    import Arch
+
+    level = _level(doc, args.get("level"))
+    start = _point(doc, args.get("start"), "start")
+    end = _point(doc, args.get("end"), "end")
+    if start.distanceToPoint(end) < 100:
+        raise BimError("A truss must be at least 100 mm long")
+    height = _positive(args.get("height", 500), "height")
+    last = _positive(args.get("end_height") or height, "end_height")
+    member = _positive(args.get("member", 60), "member")
+    if min(height, last) <= 2 * member:
+        raise BimError("The truss must be higher than its two chords")
+    base = args.get("base")
+    z = _elevation(level) + (
+        _level_height(level) if base is None else _length(base, "base")
+    )
+    sections = int(
+        args.get("sections") or max(2, round(start.distanceToPoint(end) / 1000))
+    )
+    if not 1 <= sections <= 100:
+        raise BimError("sections must be 1 to 100")
+    label = _count_label(doc, "IfcElementAssembly", "Truss", args)
+    up = V(0, 0, z)
+    truss = Arch.makeTruss(_line([start + up, end + up], f"{label} axis"))
+    truss.Label = label
+    truss.HeightStart, truss.HeightEnd = height, last
+    truss.StrutWidth = truss.StrutHeight = member
+    truss.RodSize = member / 2
+    truss.RodSections = sections
+    _set_enum(truss, "IfcType", "Element Assembly")
+    _predefined(truss, "TRUSS")
+    _assign(truss, level)
+    doc.recompute()
+    return {"truss": _describe(truss)}
+
+
+@_operation("create_frame", changes=True)
+def create_frame(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Create a member that follows a path, such as a steel portal or an edge trim."""
+    import Arch
+
+    level = _level(doc, args.get("level"))
+    points = _path(doc, args.get("path"), level)
+    label = _count_label(doc, "IfcMember", "Frame", args)
+    if args.get("profile"):
+        profile = _profile(doc, args["profile"])
+    else:
+        width = _positive(args.get("width", 100), "width")
+        height = _positive(args.get("height", width), "height")
+        size = f"{width:g}x{height:g}"
+        profile = Arch.makeProfile([0, "REC", f"REC{size}", "R", width, height])
+        profile.Label = f"{size} profile"
+        _hide(profile)
+    path = _line(points, f"{label} path", closed=bool(args.get("closed")))
+    doc.recompute()
+    frame = Arch.makeFrame(path, profile)
+    frame.Label = label
+    _set_enum(frame, "IfcType", "Member")
+    _predefined(frame)
+    _assign(frame, level)
+    doc.recompute()
+    return {"frame": {**_describe(frame), "profile": profile.Label.split()[0]}}
+
+
+def _rebars(host: Any) -> list[Any]:
+    """Reinforcement made with these tools for one element."""
+    return [
+        o
+        for o in host.InList
+        if "McpRebar" in o.PropertiesList and getattr(o, "Host", None) == host
+    ]
+
+
+def _rebar_lines(host: Any, spec: dict[str, Any], size: float) -> tuple[Any, ...]:
+    """Path of the first bar, direction of the row and the distance it covers."""
+    kind = getattr(host, "McpKind", "")
+    local = host.Shape.copy()
+    local.Placement = host.Placement.inverse().multiply(local.Placement)
+    box = local.BoundBox
+    x, y, z = V(1, 0, 0), V(0, 1, 0), V(0, 0, 1)
+    along, across, depth = {
+        "beam": (x, y, z),
+        "column": (z, x, y),
+        "slab": (y, x, z) if spec["direction"] == "y" else (x, y, z),
+    }[kind]
+    low, high = V(box.XMin, box.YMin, box.ZMin), V(box.XMax, box.YMax, box.ZMax)
+
+    def edges(axis: Any, margin: float) -> tuple[float, float]:
+        a, b = low.dot(axis) + margin, high.dot(axis) - margin
+        if b - a < 1:
+            raise BimError(f"{host.Name} is too small for this cover and diameter")
+        return a, b
+
+    def at(a: float, b: float, c: float) -> Any:
+        return host.Placement.multVec(along * a + across * b + depth * c)
+
+    cover = spec["cover"]
+    if spec["kind"] == "stirrups":
+        first, last = edges(along, cover + size / 2)
+        left, right = edges(across, cover + size / 2)
+        bottom, top = edges(depth, cover + size / 2)
+        path = [
+            at(first, left, bottom),
+            at(first, right, bottom),
+            at(first, right, top),
+            at(first, left, top),
+        ]
+        return path, True, host.Placement.Rotation.multVec(along), last - first
+    # Main bars lie inside the stirrups, which are assumed to be 10 mm.
+    inside = cover + size / 2 + (0 if kind == "slab" else 10)
+    first, last = edges(along, cover)
+    left, right = edges(across, inside)
+    levels = edges(depth, inside)
+    c = levels[1] if spec["face"] == "top" else levels[0]
+    path = [at(first, left, c), at(last, left, c)]
+    return path, False, host.Placement.Rotation.multVec(across), right - left
+
+
+def _fit_rebars(host: Any) -> None:
+    """Put the reinforcement back in place after its element changed."""
+    rebars = _rebars(host)
+    for rebar in rebars:
+        spec, size = json.loads(rebar.McpRebar), float(rebar.Diameter)
+        path, _closed, direction, distance = _rebar_lines(host, spec, size)
+        # FreeCAD may already have moved the bars along with their host.
+        rebar.Placement = rebar.Base.Placement = FreeCAD.Placement()
+        rebar.Base.Points = path
+        rebar.Direction = direction
+        rebar.Distance = distance
+        if spec["spacing"]:
+            rebar.Amount = math.ceil(distance / spec["spacing"] - 1e-6) + 1
+    if rebars:
+        host.Document.recompute()
+
+
+@_operation("create_rebar", changes=True)
+def create_rebar(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Reinforce a rectangular beam, column or slab with bars or stirrups."""
+    import Arch
+
+    host = _find(doc, args.get("host"))
+    host_kind = getattr(host, "McpKind", "")
+    if host_kind not in ("beam", "column", "slab") or getattr(host, "McpProfile", ""):
+        raise BimError(
+            "host must be a rectangular beam, a rectangular column or a slab"
+        )
+    if host_kind == "slab":
+        data = json.loads(host.McpOutline)
+        size = host.Shape.BoundBox
+        solid = size.XLength * size.YLength * size.ZLength
+        if data["holes"] or abs(host.Shape.Volume - solid) > solid * 1e-6:
+            raise BimError(
+                "Only rectangular slabs without holes, parallel to the axes, can be "
+                "reinforced"
+            )
+    kind = args.get("kind", "bars")
+    if kind not in ("bars", "stirrups"):
+        raise BimError("kind must be bars or stirrups")
+    if kind == "stirrups" and host_kind == "slab":
+        raise BimError("A slab has no stirrups")
+    amount, spacing = args.get("amount"), args.get("spacing")
+    if (amount is None) == (spacing is None):
+        raise BimError("Pass amount or spacing")
+    if amount is not None and not 2 <= int(amount) <= 500:
+        raise BimError("amount must be 2 to 500")
+    spec = {
+        "kind": kind,
+        "face": args.get("face", "bottom") if kind == "bars" else None,
+        "direction": args.get("direction", "x") if host_kind == "slab" else None,
+        "cover": _length(args.get("cover", 30), "cover", minimum=0),
+        "spacing": _positive(spacing, "spacing") if spacing is not None else None,
+    }
+    if spec["face"] not in (None, "bottom", "top"):
+        raise BimError("face must be bottom or top")
+    if spec["direction"] not in (None, "x", "y"):
+        raise BimError("direction must be x or y")
+    diameter = _positive(args.get("diameter", 12), "diameter")
+    path, closed, direction, distance = _rebar_lines(host, spec, diameter)
+    count = int(amount) if amount else math.ceil(distance / spec["spacing"] - 1e-6) + 1
+    if count > 500:
+        raise BimError(f"This spacing gives {count} bars; 500 is the limit")
+    label = _count_label(doc, "IfcReinforcingBar", "Rebar", args)
+    line = _line(path, f"{label} path", closed=closed)
+    doc.recompute()
+    rebar = Arch.makeRebar(host, line, diameter=diameter, amount=count, offset=0)
+    rebar.Label = label
+    rebar.OffsetStart = rebar.OffsetEnd = 0
+    rebar.Direction, rebar.Distance = direction, distance
+    _predefined(rebar, "LIGATURE" if kind == "stirrups" else "MAIN")
+    if kind == "stirrups":
+        rebar.Rounding = 2
+    _add_property(rebar, "App::PropertyString", "McpRebar", json.dumps(spec))
+    level = _level_of(host)
+    if level:
+        _assign(rebar, level)
+    doc.recompute()
+    return {
+        "rebar": {**_describe(rebar), "bar_spacing": _r(distance / (count - 1))},
+        "total_length_m": _r(float(rebar.TotalLength) / 1000, 2),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stairs
+# ---------------------------------------------------------------------------
 
 
 def _railings(stairs: Any) -> list[Any]:
@@ -2378,6 +2934,22 @@ def _describe_level(level: Any) -> dict[str, Any]:
     }
 
 
+def _section(obj: Any) -> dict[str, Any]:
+    if getattr(obj, "McpProfile", ""):
+        return {"profile": obj.McpProfile}
+    return {"width": _r(obj.Length), "depth": _r(obj.Width)}
+
+
+def _describe_pipe(pipe: Any) -> dict[str, Any]:
+    ends = _pipe_ends(pipe)
+    data: dict[str, Any] = {"length": _r(pipe.Length)}
+    if ends:
+        data |= {"start": _xyz(ends[0]), "end": _xyz(ends[1])}
+    if pipe.ProfileType == "Rectangle":
+        return data | {"width": _r(pipe.Width), "height": _r(pipe.Height)}
+    return data | {"diameter": _r(pipe.Diameter)}
+
+
 def _describe(obj: Any) -> dict[str, Any]:
     """Short description of an element, with its main dimensions in mm."""
     kind = _kind(obj)
@@ -2437,8 +3009,7 @@ def _describe(obj: Any) -> dict[str, Any]:
     elif getattr(obj, "McpKind", "") == "column":
         data |= {
             "point": _xy(obj.Placement.Base),
-            "width": _r(obj.Length),
-            "depth": _r(obj.Width),
+            **_section(obj),
             "height": _r(obj.Height),
         }
     elif getattr(obj, "McpKind", "") == "beam":
@@ -2446,9 +3017,21 @@ def _describe(obj: Any) -> dict[str, Any]:
         data |= {
             "start": _xy(start),
             "end": _xy(end),
-            "width": _r(obj.Width),
-            "height": _r(obj.Height),
-            "top": _r(obj.Placement.Base.z + float(obj.Height) / 2),
+            **(
+                {"profile": obj.McpProfile}
+                if getattr(obj, "McpProfile", "")
+                else {"width": _r(obj.Width), "height": _r(obj.Height)}
+            ),
+            "top": _r(obj.Placement.Base.z + _beam_depth(obj) / 2),
+        }
+    elif kind == "pipe":
+        data |= _describe_pipe(obj)
+    elif kind == "rebar" and "McpRebar" in obj.PropertiesList:
+        data |= {
+            "host": obj.Host.Name if obj.Host else None,
+            "diameter": _r(obj.Diameter),
+            "amount": int(obj.Amount),
+            **{k: v for k, v in json.loads(obj.McpRebar).items() if v is not None},
         }
     elif kind == "stairs":
         data |= {
@@ -2747,6 +3330,14 @@ def get_quantities(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_PLAN_COLOURS = {
+    "pipe": "#5dade2",
+    "fitting": "#5dade2",
+    "equipment": "#d5dbdb",
+    "curtain_wall": "#76d7c4",
+}
+
+
 @_operation("get_plan_view", changes=False)
 def get_plan_view(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     """Draw a dimensioned plan of one level as a PNG image."""
@@ -2791,6 +3382,21 @@ def get_plan_view(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
                 ],
                 facecolor="#7b241c",
                 zorder=4,
+            )
+        elif _kind(obj) in _PLAN_COLOURS and not obj.Shape.isNull():
+            box = obj.Shape.BoundBox
+            fill(
+                [
+                    V(box.XMin, box.YMin),
+                    V(box.XMax, box.YMin),
+                    V(box.XMax, box.YMax),
+                    V(box.XMin, box.YMax),
+                ],
+                facecolor=_PLAN_COLOURS[_kind(obj)],
+                edgecolor="#555555",
+                linewidth=0.5,
+                alpha=0.7,
+                zorder=3,
             )
         elif _type(obj) == "Stairs":
             box = obj.Shape.BoundBox
@@ -2871,6 +3477,8 @@ def get_plan_view(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
 
 def _translate(obj: Any, vector: Any) -> None:
     """Shift one element together with its base."""
+    if _type(obj) == "PipeConnector" or "McpRebar" in obj.PropertiesList:
+        return  # follows its pipes or its host
     if _type(obj) == "Wall":
         axis = _axis(obj)
         if axis is None:
@@ -2901,6 +3509,8 @@ def _translate(obj: Any, vector: Any) -> None:
         _slab_shape(obj)
         return
     base = getattr(obj, "Base", None)
+    if getattr(obj, "McpProfile", ""):
+        base = None
     target = base if base is not None and hasattr(base, "Placement") else obj
     target.Placement.Base += vector
 
@@ -2942,6 +3552,8 @@ def move(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     for level in levels.values():
         _join_level(level)
     doc.recompute()
+    for obj in objects:
+        _fit_rebars(obj)
     return {"moved": [_describe(o) for o in objects]}
 
 
@@ -2960,6 +3572,14 @@ def _with_helpers(objects: list[Any]) -> list[Any]:
             for opening in _openings_of(obj):
                 add(opening.Base)
                 add(opening)
+        for rebar in _rebars(obj):
+            add(rebar.Base)
+            add(rebar)
+    for fitting in objects[0].Document.Objects:
+        if _type(fitting) == "PipeConnector" and all(
+            p in objects for p in fitting.Pipes
+        ):
+            add(fitting)
     return result
 
 
@@ -2980,10 +3600,16 @@ def copy(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         o
         for o in objects
         if not (_type(o) == "Window" and any(h in objects for h in o.Hosts or []))
+        and not ("McpRebar" in o.PropertiesList and o.Host in objects)
+        and _type(o) != "PipeConnector"
     ]
+    if not objects:
+        raise BimError("Copy the pipes; their fittings are copied with them")
     for obj in objects:
         if _type(obj) == "Window":
             raise BimError(f"Copy the wall of {obj.Name}, or add a new opening")
+        if "McpRebar" in obj.PropertiesList:
+            raise BimError(f"Copy the host of {obj.Name}, or create new rebar")
         if not _kind(obj):
             raise BimError(f"{obj.Name} is not a building element")
     sources = _with_helpers(objects)
@@ -3028,6 +3654,13 @@ def copy(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
                     setattr(new, name, _level_height(level))
         _translate(new, shift)
         result.append(new)
+    done = {o.Name for o in objects}
+    for source in sources:
+        if source.Name in done or not _kind(source) or _type(source) == "Window":
+            continue  # rebar and fittings come along with their element
+        level = target or _level_of(source)
+        if level:
+            _assign(pairs[source.Name], level)
     for level in levels.values():
         axes = _level_axes(level)
         copied = {o.Name for o in result}
@@ -3037,6 +3670,8 @@ def copy(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
                     _refuse_duplicate(axis, other)
         _join_level(level)
     doc.recompute()
+    for new in result:
+        _fit_rebars(new)
     return {
         "copies": [
             {"from": s.Name, **_describe(n)}
@@ -3085,6 +3720,10 @@ def delete(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         if level and level not in objects:
             levels[level.Name] = level
     names, bases = [], []
+    for obj in list(queue):
+        for part in [*_rebars(obj), *_fittings(obj)]:
+            if part not in queue:
+                queue.insert(0, part)
     for obj in queue:
         if _type(obj) == "Wall":
             for opening in _openings_of(obj):
@@ -3106,6 +3745,12 @@ def delete(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         if obj.Name not in names:
             names.append(obj.Name)
     helpers = [b.Name for b in bases if b is not None]
+    # A pipe that loses its bend gets back the piece that the bend had taken.
+    for fitting in (o for o in queue if _type(o) == "PipeConnector"):
+        for pipe in fitting.Pipes:
+            pipe.OffsetStart = pipe.OffsetEnd = 0
+            for other in _fittings(pipe):
+                other.touch()
     for name in names:
         doc.removeObject(name)
     for name in helpers:
@@ -3341,15 +3986,59 @@ def set_object_properties(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _ifc_messages(path: str) -> list[str]:
+@contextmanager
+def _rule_support() -> Iterator[None]:
+    """Let IfcOpenShell check the EXPRESS rules without pytest.
+
+    Its rule checker takes one function from pytest, which adds a message to each
+    ``assert``. FreeCAD does not include pytest, so an equivalent is lent to it.
+    """
+    try:
+        import _pytest.assertion.rewrite  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        yield
+        return
+
+    class AddMessage(ast.NodeTransformer):
+        def visit_Assert(self, node: ast.Assert) -> ast.Assert:
+            if node.msg is None:
+                text = ast.Constant(ast.unparse(node.test))
+                node.msg = ast.copy_location(text, node)
+            return node
+
+    def rewrite_asserts(mod: ast.Module, **_: Any) -> None:
+        AddMessage().visit(mod)
+
+    package = types.ModuleType("_pytest")
+    assertion = types.ModuleType("_pytest.assertion")
+    rewrite = types.ModuleType("_pytest.assertion.rewrite")
+    rewrite.rewrite_asserts = rewrite_asserts  # type: ignore[attr-defined]
+    assertion.rewrite = rewrite  # type: ignore[attr-defined]
+    package.assertion = assertion  # type: ignore[attr-defined]
+    names = {m.__name__: m for m in (package, assertion, rewrite)}
+    sys.modules.update(names)
+    try:
+        yield
+    finally:
+        for name in names:
+            sys.modules.pop(name, None)
+
+
+def _ifc_messages(path: str, *, strict: bool = False) -> list[str]:
     """Schema errors in an IFC file, without repeats."""
     import ifcopenshell.validate
 
     logger = ifcopenshell.validate.json_logger()
-    ifcopenshell.validate.validate(path, logger)
+    with _rule_support() if strict else nullcontext():
+        ifcopenshell.validate.validate(path, logger, express_rules=strict)
     seen: dict[str, int] = {}
     for item in logger.statements:
         text = " ".join(str(item.get("message", item)).split())[:300]
+        rule = item.get("attribute") if strict else None
+        if rule and str(rule) not in text:
+            text = f"{rule}: {text}"
         seen[text] = seen.get(text, 0) + 1
     return [t if n == 1 else f"{t} ({n} times)" for t, n in seen.items()]
 
@@ -3362,13 +4051,17 @@ def _product_counts(model: Any) -> dict[str, int]:
 
 
 @contextmanager
-def _wall_axis_fix(exporter: Any) -> Iterator[None]:
-    """Write wall axes as plain 2D lines.
+def _axis_fix(exporter: Any, schema: str) -> Iterator[None]:
+    """Write wall axes as plain 2D lines, and rebar axes as closed 3D lines.
 
-    FreeCAD 26.3 writes them as 3D curves marked "Curve2D": wrong in IFC4, and
-    an entity that IFC2X3 does not have.
+    FreeCAD 26.3 writes wall axes as 3D curves marked "Curve2D": wrong in IFC4,
+    and an entity that IFC2X3 does not have. Rebar uses the same entity and
+    leaves out the last side of a closed bar. Round shapes are cut into flat
+    faces with a tolerance of 1, which makes a pipe square: use a finer one.
     """
-    original = exporter.createAxis
+    original, original_curve = exporter.createAxis, exporter.createCurve
+    original_product = exporter.createProduct
+    original_representation = exporter.getRepresentation
 
     def create_axis(model: Any, obj: Any, preferences: Any, _delta: Any = None) -> Any:
         axis = _axis(obj)
@@ -3386,11 +4079,75 @@ def _wall_axis_fix(exporter: Any) -> Iterator[None]:
             [model.createIfcPolyline(points)],
         )
 
+    def create_curve(model: Any, wire: Any, scaling: float = 1.0) -> Any:
+        if wire.ShapeType != "Wire" or any(
+            hasattr(e.Curve, "Radius") for e in wire.Edges
+        ):
+            return exporter.createCurveWithArcs(model, wire, scaling)
+        points = [v.Point * scaling for v in wire.OrderedVertexes]
+        if wire.isClosed():
+            points.append(points[0])
+        return model.createIfcPolyline(
+            [model.createIfcCartesianPoint(tuple(p)) for p in points]
+        )
+
+    def create_product(*args: Any, **kwargs: Any) -> Any:
+        position = list(signature(original_product).parameters).index("ifctype")
+        if len(args) > position:
+            items = list(args)
+            items[position] = _class_in(schema, items[position])
+            return original_product(*items, **kwargs)
+        kwargs["ifctype"] = _class_in(schema, kwargs["ifctype"])
+        return original_product(*args, **kwargs)
+
     exporter.createAxis = create_axis
+    exporter.createCurve = create_curve
+
+    def get_representation(*args: Any, **kwargs: Any) -> Any:
+        bound = signature(original_representation).bind(*args, **kwargs)
+        if "tessellation" not in bound.arguments:
+            # Bends need many more triangles than straight parts.
+            bend = _type(bound.arguments.get("obj")) == "PipeConnector"
+            kwargs["tessellation"] = 0.15 if bend else 0.07
+        return original_representation(*args, **kwargs)
+
+    exporter.createProduct = create_product
+    exporter.getRepresentation = get_representation
     try:
         yield
     finally:
         exporter.createAxis = original
+        exporter.createCurve = original_curve
+        exporter.createProduct = original_product
+        exporter.getRepresentation = original_representation
+
+
+def _class_in(schema: str, name: str | None) -> str:
+    """The class itself, or its closest parent class that the schema has.
+
+    IFC2X3 has no IfcBoiler or IfcPipeSegment; there a boiler is an
+    IfcEnergyConversionDevice and a pipe an IfcFlowSegment.
+    """
+    from ifcopenshell import ifcopenshell_wrapper
+
+    if not name or schema == "IFC4":
+        return name or "IfcProduct"
+    target = ifcopenshell_wrapper.schema_by_name(schema)
+    known = {d.name() for d in target.entities()}
+    if name in known:
+        return name
+    try:
+        entity = ifcopenshell_wrapper.schema_by_name("IFC4").declaration_by_name(name)
+        entity = entity.as_entity()
+    except RuntimeError:
+        return name
+    while entity is not None:
+        if entity.name() in known and not (
+            target.declaration_by_name(entity.name()).as_entity().is_abstract()
+        ):
+            return str(entity.name())
+        entity = entity.supertype()
+    return "IfcBuildingElementProxy"
 
 
 _GUID_NAMESPACE = uuid.UUID("6f0c5f3e-3c0b-4c39-8f3a-0f5a7c0b1d10")
@@ -3408,7 +4165,27 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
     products = {p.GlobalId: p for p in model.by_type("IfcProduct")}
     uids = {o.Name: (getattr(o, "IfcData", None) or {}).get("IfcUID") for o in expected}
 
+    for representation in model.by_type("IfcShapeRepresentation"):
+        # Rebar has the right geometry under the wrong name.
+        if all(i.is_a("IfcSweptDiskSolid") for i in representation.Items):
+            representation.RepresentationType = "AdvancedSweptSolid"
+            for item in representation.Items:
+                line = item.Directrix
+                parts = getattr(line, "Segments", None) or line.Points[1:]
+                item.StartParam, item.EndParam = 0.0, float(len(parts))
+    for obj in expected:
+        bar = products.get(uids[obj.Name])
+        if bar is not None and bar.is_a("IfcReinforcingBar"):
+            size = float(obj.Diameter) * scale
+            bar.NominalDiameter = size
+            bar.CrossSectionArea = math.pi * size**2 / 4
+            if model.schema == "IFC2X3":
+                role = str(getattr(obj, "PredefinedType", ""))
+                known = role in ("MAIN", "LIGATURE", "SHEAR", "EDGE")
+                bar.BarRole = role if known else "NOTDEFINED"
     if model.schema == "IFC2X3":
+        for assembly in model.by_type("IfcElementAssembly"):
+            assembly.PredefinedType = assembly.PredefinedType or "NOTDEFINED"
         for product in model.by_type("IfcStair") + model.by_type("IfcRoof"):
             product.ShapeType = product.ShapeType or "NOTDEFINED"
         # IFC2X3 allows one product per placement; the exporter shares them.
@@ -3557,7 +4334,7 @@ def export_ifc(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         "EXPORT_2D": False,
         "EXPORT_MODEL": "arch",
     }
-    with _wall_axis_fix(exportIFC):
+    with _axis_fix(exportIFC, schema):
         exportIFC.export(roots, path, preferences=preferences)
     model = ifcopenshell.open(path)
     _finish_ifc(model, expected, preferences["SCALE_FACTOR"])
@@ -3570,7 +4347,7 @@ def export_ifc(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         product = products.get(guid)
         if product is None:
             missing.append({"id": obj.Name, "name": obj.Label, "ifc_class": _ifc(obj)})
-        elif not product.is_a(_ifc(obj) or "IfcProduct"):
+        elif not product.is_a(_class_in(schema, _ifc(obj))):
             changed.append(
                 {"id": obj.Name, "expected": _ifc(obj), "exported": product.is_a()}
             )
@@ -3589,18 +4366,21 @@ def export_ifc(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
 
 @_operation("validate_ifc", changes=False)
 def validate_ifc(_doc: Any, args: dict[str, Any]) -> dict[str, Any]:
-    """Check an IFC file against its schema."""
+    """Check an IFC file against its schema and, if asked, its rules."""
     import ifcopenshell
+
+    strict = bool(args.get("strict"))
 
     path = str(args.get("file_path") or "")
     try:
         model = ifcopenshell.open(path)
     except Exception as error:
         raise BimError(f"Cannot read {path!r} as IFC: {error}") from error
-    errors = _ifc_messages(path)
+    errors = _ifc_messages(path, strict=strict)
     return {
         "file_path": path,
         "schema": model.schema,
+        "checked": "schema and rules" if strict else "schema",
         "valid": not errors,
         "schema_errors": errors[:50],
         "elements": _product_counts(model),
@@ -3634,9 +4414,16 @@ _ARGUMENTS = {
     "add_opening": "wall kind offset center width height sill preset name",
     "update_opening": "id offset center width height sill wall name expected_revision",
     "create_slab": "outline holes thickness top_offset base_slab level name",
-    "create_column": "points width depth height rotation level name",
-    "create_beam": "start end width height top level name",
-    "update_structure": "id outline holes thickness top_offset start end top point width depth height rotation name expected_revision",
+    "create_column": "points width depth height rotation profile level name",
+    "create_beam": "start end width height top profile level name",
+    "create_pipe": "path kind diameter width height wall_thickness level name",
+    "create_equipment": "ifc_class point size rotation base level name",
+    "create_curtain_wall": "start end height base panel_width panel_height mullion level name",
+    "create_panel": "outline start end height thickness base level name",
+    "create_truss": "start end height end_height base sections member level name",
+    "create_frame": "path closed profile width height level name",
+    "create_rebar": "host kind face amount spacing diameter cover direction name",
+    "update_structure": "id profile outline holes thickness top_offset start end top point width depth height rotation name expected_revision",
     "create_roof": "kind outline angle thickness overhang base ridge low_side level name",
     "create_stairs": "start direction width length height steps railings level name",
     "move": "ids vector dz",
@@ -3648,7 +4435,7 @@ _ARGUMENTS = {
     "set_object_properties": "id values expected_revision",
     "apply_changes": "changes",
     "export_ifc": "file_path schema levels",
-    "validate_ifc": "file_path",
+    "validate_ifc": "file_path strict",
 }
 
 
@@ -3740,7 +4527,15 @@ def capabilities(doc: Any, _args: dict[str, Any]) -> dict[str, Any]:
         "operations": sorted(_OPERATIONS),
         "window_presets": list(Arch.WindowPresets),
         "roof_kinds": ["hip", "gable", "shed", "flat"],
+        "element_classes": _CLASSES,
     }
+    with suppress(Exception):
+        import ArchProfile
+
+        families: dict[str, str] = {}
+        for preset in ArchProfile.readPresets():
+            families.setdefault(str(preset[1]), str(preset[2]))
+        info["profile_families"] = families  # one example of each
     try:
         import ifcopenshell
 
@@ -3766,19 +4561,60 @@ def capabilities(doc: Any, _args: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _snapshot(doc: Any) -> dict[str, str]:
-    result = {}
+def _state(obj: Any) -> dict[str, Any]:
+    """Everything a change report compares."""
+    data = {**_describe(obj), "material": _material(obj), "properties": _psets(obj)}
+    if hasattr(obj, "Placement"):
+        data["placement"] = [round(v, 3) for v in obj.Placement.toMatrix().A]
+    return data
+
+
+def _snapshot(doc: Any) -> dict[str, dict[str, Any]]:
+    result: dict[str, dict[str, Any]] = {}
     for obj in doc.Objects:
         if _kind(obj):
             try:
-                result[obj.Name] = _revision(obj)
+                result[obj.Name] = _state(obj)
             except Exception:
-                result[obj.Name] = "unreadable"
+                result[obj.Name] = {"name": obj.Label, "unreadable": True}
         elif _is_container(obj) or "McpGridX" in obj.PropertiesList:
-            result[obj.Name] = (
-                f"{obj.Label}|{_elevation(obj)}|{getattr(obj, 'Height', '')}"
-            )
+            result[obj.Name] = {
+                "name": obj.Label,
+                "elevation": _r(_elevation(obj)),
+                "height": _r(getattr(obj, "Height", 0) or 0),
+            }
     return result
+
+
+def _difference(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """The values that differ, as {"was": ..., "now": ...}."""
+    keys = [k for k in {**before, **after} if before.get(k) != after.get(k)]
+    # These only repeat other values, or are too long to be useful in a report.
+    long = [k for k in ("outline", "placement") if k in keys]
+    short = [k for k in keys if k not in long]
+    was: dict[str, Any] = {}
+    now: dict[str, Any] = {}
+    for key in short:
+        old, new = before.get(key), after.get(key)
+        if key == "properties":
+            old, new = old or {}, new or {}
+            sets = [n for n in {**old, **new} if old.get(n) != new.get(n)]
+            old, new = ({n: side.get(n) for n in sets} for side in (old, new))
+        was[key], now[key] = old, new
+    result = {"was": was, "now": now} if short else {}
+    if not short:
+        result["moved" if long == ["placement"] else "reshaped"] = True
+    return result
+
+
+def _named(value: Any) -> set[str]:
+    """All texts in the arguments: the elements that were asked for."""
+    if isinstance(value, str):
+        return {value}
+    items = value.values() if isinstance(value, dict) else value
+    if not isinstance(value, (dict, list, tuple)):
+        return set()
+    return set().union(*(_named(v) for v in items))
 
 
 def _broken(doc: Any) -> dict[str, Any]:
@@ -3845,6 +4681,7 @@ def _run_change(
 ) -> dict[str, Any]:
     """Run a change as one transaction and report every affected element."""
     dry_run = bool(args.pop("dry_run", False))
+    asked_args = dict(args)  # an operation may take items out of args
     if not doc.UndoMode:
         doc.UndoMode = 1  # needed to roll back; off by default without a GUI
     before, broken = _snapshot(doc), set(_broken(doc))
@@ -3871,13 +4708,20 @@ def _run_change(
         if FreeCAD.GuiUp:
             _show(doc, before, after)
     result = result if isinstance(result, dict) else {"result": result}
+    asked = _named(asked_args)
+    changed = []
+    for n in after:
+        if n not in before or before[n] == after[n]:
+            continue
+        item: dict[str, Any] = {"id": n, "name": labels[n]}
+        if n not in asked and before[n].get("name") not in asked:
+            item["indirect"] = True
+        if len(changed) < MAX_DETAILS:
+            item |= _difference(before[n], after[n])
+        changed.append(item)
     result["changes"] = {
         "created": [{"id": n, "name": labels[n]} for n in after if n not in before],
-        "changed": [
-            {"id": n, "name": labels[n]}
-            for n in after
-            if n in before and before[n] != after[n]
-        ],
+        "changed": changed,
         "deleted": [n for n in before if n not in after],
     }
     result["warnings"] = [*result.get("warnings", []), *warnings]
@@ -3888,7 +4732,7 @@ def _run_change(
     return result
 
 
-def _show(doc: Any, before: dict[str, str], after: dict[str, str]) -> None:
+def _show(doc: Any, before: dict[str, Any], after: dict[str, Any]) -> None:
     """Fit the view once, when the first elements appear."""
     if not after or any(_kind(doc.getObject(n)) for n in before if doc.getObject(n)):
         return

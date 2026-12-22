@@ -678,12 +678,16 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
         depth: Length | None = None,
         height: Length | None = None,
         rotation: float = 0,
+        profile: str | None = None,
         level: str | None = None,
         name: str | None = None,
         dry_run: bool = False,
         doc_name: str | None = None,
     ) -> dict[str, Any]:
-        """Create rectangular columns centred on points, such as ["A1", "A2"]."""
+        """Create columns centred on points, such as ["A1", "A2"].
+
+        They are rectangular, or have a standard profile such as HEA200.
+        """
 
     @tool
     async def bim_create_beam(
@@ -692,12 +696,13 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
         width: Length = 200,
         height: Length = 300,
         top: Length | None = None,
+        profile: str | None = None,
         level: str | None = None,
         name: str | None = None,
         dry_run: bool = False,
         doc_name: str | None = None,
     ) -> dict[str, Any]:
-        """Create a rectangular beam.
+        """Create a beam with a rectangular section or a standard profile.
 
         Args:
             start: Start point.
@@ -705,6 +710,7 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
             width: Beam width.
             height: Beam depth.
             top: Top above the level. Defaults to the storey height.
+            profile: Standard profile such as IPE200; replaces width and height.
             level: Level id or name. Optional when there is one level.
             name: Name.
             dry_run: Report the effect and undo it.
@@ -714,6 +720,7 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
     @tool
     async def bim_update_structure(
         id: str,
+        profile: str | None = None,
         outline: list[Point] | Literal["walls"] | None = None,
         holes: list[list[Point]] | None = None,
         thickness: Length | None = None,
@@ -765,6 +772,199 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
             ridge: Direction of a gable's ridge. Defaults to the long side.
             low_side: Low side of a shed roof.
             level: The top storey. Optional when there is one level.
+            name: Name.
+            dry_run: Report the effect and undo it.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    # -- Pipes, equipment and advanced structure ------------------------------
+
+    @tool
+    async def bim_create_pipe(
+        path: list[list[Length]],
+        kind: Literal["pipe", "duct"] = "pipe",
+        diameter: Length | None = None,
+        width: Length | None = None,
+        height: Length | None = None,
+        wall_thickness: Length = 0,
+        level: str | None = None,
+        name: str | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a pipe or duct along a path, with a fitting at each bend.
+
+        Args:
+            path: Points [x, y, z] of the centre line; z is above the level.
+            kind: pipe or duct.
+            diameter: Outside diameter. Defaults to 50 for a pipe, 200 for a duct.
+            width: Width of a rectangular duct, instead of diameter.
+            height: Height of a rectangular duct.
+            wall_thickness: 0 makes it solid.
+            level: Level id or name. Optional when there is one level.
+            name: Name.
+            dry_run: Report the effect and undo it.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @tool
+    async def bim_create_equipment(
+        ifc_class: str,
+        point: Point,
+        size: list[Length],
+        rotation: float = 0,
+        base: Length = 0,
+        level: str | None = None,
+        name: str | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a device as a box with its real size and IFC class.
+
+        Args:
+            ifc_class: Such as IfcBoiler, IfcSanitaryTerminal or IfcSpaceHeater.
+            point: Centre in plan.
+            size: [width, depth, height].
+            rotation: Degrees around the vertical axis.
+            base: Height of its underside above the level.
+            level: Level id or name. Optional when there is one level.
+            name: Name.
+            dry_run: Report the effect and undo it.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @tool
+    async def bim_create_curtain_wall(
+        start: Point,
+        end: Point,
+        height: Length | None = None,
+        base: Length = 0,
+        panel_width: Length = 1200,
+        panel_height: Length | None = None,
+        mullion: Length = 50,
+        level: str | None = None,
+        name: str | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a glass wall with mullions. It does not join or bound rooms.
+
+        Args:
+            start: Start point.
+            end: End point.
+            height: Defaults to the storey height.
+            base: Height of its underside above the level.
+            panel_width: Largest width of a glass panel.
+            panel_height: Largest height of a glass panel. Defaults to one row.
+            mullion: Size of the square mullions.
+            level: Level id or name. Optional when there is one level.
+            name: Name.
+            dry_run: Report the effect and undo it.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @tool
+    async def bim_create_panel(
+        outline: list[Point] | None = None,
+        start: Point | None = None,
+        end: Point | None = None,
+        height: Length | None = None,
+        thickness: Length = 18,
+        base: Length = 0,
+        level: str | None = None,
+        name: str | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a thin plate: flat with outline, or standing with start and end.
+
+        base is the height of its underside above the level.
+        """
+
+    @tool
+    async def bim_create_truss(
+        start: Point,
+        end: Point,
+        height: Length = 500,
+        end_height: Length | None = None,
+        base: Length | None = None,
+        sections: int | None = None,
+        member: Length = 60,
+        level: str | None = None,
+        name: str | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a truss with two chords and diagonal rods.
+
+        Args:
+            start: Start point.
+            end: End point.
+            height: Height at the start.
+            end_height: Height at the end, for a sloped top. Defaults to height.
+            base: Underside above the level. Defaults to the storey height.
+            sections: Number of bays. Defaults to about one for each metre.
+            member: Size of the square chords; the rods are half of it.
+            level: Level id or name. Optional when there is one level.
+            name: Name.
+            dry_run: Report the effect and undo it.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @tool
+    async def bim_create_frame(
+        path: list[list[Length]],
+        closed: bool = False,
+        profile: str | None = None,
+        width: Length = 100,
+        height: Length | None = None,
+        level: str | None = None,
+        name: str | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a member along a path, such as a steel portal or an edge trim.
+
+        Args:
+            path: Points [x, y, z]; z is above the level.
+            closed: Connect the last point to the first.
+            profile: Standard profile such as IPE200, or use width and height.
+            width: Width of a rectangular section.
+            height: Height of a rectangular section. Defaults to width.
+            level: Level id or name. Optional when there is one level.
+            name: Name.
+            dry_run: Report the effect and undo it.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @tool
+    async def bim_create_rebar(
+        host: str,
+        kind: Literal["bars", "stirrups"] = "bars",
+        face: Literal["bottom", "top"] = "bottom",
+        amount: int | None = None,
+        spacing: Length | None = None,
+        diameter: Length = 12,
+        cover: Length = 30,
+        direction: Literal["x", "y"] = "x",
+        name: str | None = None,
+        dry_run: bool = False,
+        doc_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Reinforce a rectangular beam, column or slab. It follows later changes.
+
+        This only draws the bars; it does not calculate what is needed.
+
+        Args:
+            host: The beam, column or slab.
+            kind: One row of straight bars, or stirrups around a beam or column.
+            face: Side of the row of bars. For a column these are two opposite
+                sides.
+            amount: Number of bars. Pass amount or spacing.
+            spacing: Largest distance between bars.
+            diameter: Bar diameter.
+            cover: Concrete cover.
+            direction: Direction of the bars in a slab.
             name: Name.
             dry_run: Report the effect and undo it.
             doc_name: Document. Defaults to the active one.
@@ -980,9 +1180,11 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
 
     @file_tool(mcp, read_only=True)
     @forward
-    async def bim_validate_ifc(file_path: str) -> dict[str, Any]:
+    async def bim_validate_ifc(file_path: str, strict: bool = False) -> dict[str, Any]:
         """Check an IFC file against its schema and count its elements.
 
         Args:
             file_path: Absolute path on FreeCAD's computer.
+            strict: Also check the rules of the IFC standard. Slower; use it
+                before handing a file over.
         """

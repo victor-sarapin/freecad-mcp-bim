@@ -35,8 +35,12 @@ building or write a script to make a small change.
    `bim_copy(from_level, to_level)` for the next storey, `bim_create_roof`.
 5. After larger changes: `bim_check_layout`, and look at `bim_get_plan_view` or
    `get_screenshot_image`.
-6. IFC data: `bim_set_properties`, `bim_set_material`, `bim_set_ifc_class`.
-7. `bim_export_ifc` when the user wants a file. Report `missing` and
+6. Services and structure: `bim_create_pipe` (also ducts), `bim_create_equipment`,
+   `bim_create_curtain_wall`, `bim_create_truss`, `bim_create_frame`,
+   `bim_create_panel`, `bim_create_rebar`. Columns and beams take a steel
+   `profile` such as "HEA200".
+7. IFC data: `bim_set_properties`, `bim_set_material`, `bim_set_ifc_class`.
+8. `bim_export_ifc` when the user wants a file. Report `missing` and
    `schema_errors` if there are any.
 
 ## Rules
@@ -53,6 +57,9 @@ building or write a script to make a small change.
 - IFC files can be exported but not opened for editing: FreeCAD 26.3 cannot
   import them with its IfcOpenShell version. FreeCAD's native IFC mode does not
   work either.
+- Sloped roofs, pipes, trusses, frames, panels and curtain walls cannot be
+  reshaped: delete them and create them again.
+- Rebar is drawn, not calculated. Say so when it matters.
 - Walls are straight and stairs are single straight flights.
 - Gable walls end at the storey height; the triangle under the roof stays open."""
 

@@ -1554,6 +1554,41 @@ Check with: sketch.DoF gives the DoF count (0 = fully constrained).""",
                             "key_params": [],
                         },
                         {
+                            "name": "bim_create_pipe",
+                            "description": "Create a pipe or duct along a path, with a fitting at each bend",
+                            "key_params": ["path"],
+                        },
+                        {
+                            "name": "bim_create_equipment",
+                            "description": "Create a device as a box with its real size and IFC class",
+                            "key_params": ["ifc_class", "point", "size"],
+                        },
+                        {
+                            "name": "bim_create_curtain_wall",
+                            "description": "Create a glass wall with mullions. It does not join or bound rooms",
+                            "key_params": ["start", "end"],
+                        },
+                        {
+                            "name": "bim_create_panel",
+                            "description": "Create a thin plate, flat or standing",
+                            "key_params": [],
+                        },
+                        {
+                            "name": "bim_create_truss",
+                            "description": "Create a truss with two chords and diagonal rods",
+                            "key_params": ["start", "end"],
+                        },
+                        {
+                            "name": "bim_create_frame",
+                            "description": "Create a member along a path, such as a steel portal or an edge trim",
+                            "key_params": ["path"],
+                        },
+                        {
+                            "name": "bim_create_rebar",
+                            "description": "Reinforce a rectangular beam, column or slab. It follows later changes",
+                            "key_params": ["host"],
+                        },
+                        {
                             "name": "bim_create_stairs",
                             "description": "Create a straight flight of stairs up from a level",
                             "key_params": ["start"],

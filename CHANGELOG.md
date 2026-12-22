@@ -5,6 +5,9 @@ release notes and version history.
 
 ## Unreleased
 
+The bridge writes an activity log that shows where FreeCAD is stuck when it stops
+responding, and brings permission windows to the front.
+
 Both components add BIM tools that design buildings in the open document and export
 IFC4 or IFC2X3. The server can limit its offer with `FREECAD_TOOL_GROUPS`.
 

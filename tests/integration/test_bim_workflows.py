@@ -103,6 +103,9 @@ async def run(bridge: XmlRpcBridge) -> Run:
 @pytest.fixture
 async def house(bridge: XmlRpcBridge, tools: Tools) -> AsyncIterator[dict[str, Any]]:
     """A document with two levels (2.8 m and 3 m) and no elements."""
+    version = (await tools["bim_get_capabilities"]())["freecad_version"]
+    if int(version.split(".")[0]) < 26:
+        pytest.skip(f"The BIM tools need FreeCAD 26.3; this is {version}")
     name = f"McpBim_{uuid4().hex[:12]}"
     result = await bridge.execute_python(
         f"_result_ = FreeCAD.newDocument({name!r}).Name"
@@ -562,9 +565,7 @@ async def test_delete_accepts_parts_listed_with_their_element(
         "_result_ = sorted(o.Name for o in FreeCAD.ActiveDocument.Objects)"
     )
     added = [name for name in after if name not in before]
-    outline = await run(
-        f"_result_ = FreeCAD.ActiveDocument.getObject({roof['roof']['id']!r}).Base.Name"
-    )
+    outline = await run(f"doc.getObject({roof['roof']['id']!r}).Base.Name")
     with pytest.raises(ToolError, match="is part of"):
         await tools["bim_delete"](ids=[outline])
     await tools["bim_delete"](ids=added)
@@ -572,3 +573,258 @@ async def test_delete_accepts_parts_listed_with_their_element(
         "_result_ = sorted(o.Name for o in FreeCAD.ActiveDocument.Objects)"
     )
     assert left == before
+
+
+async def test_change_reports_old_and_new_values(
+    tools: Tools, house: dict[str, Any]
+) -> None:
+    """A report shows what was asked for, what followed, and the values."""
+    await tools["bim_create_layout"](
+        level=house["ground"], rooms=ROOMS[:2], doors=DOORS[1:2], windows=WINDOWS[:2]
+    )
+    result = await tools["bim_update_room"](id="Living", side="north", distance=500)
+    changed = {c["name"]: c for c in result["changes"]["changed"]}
+    living = changed["Living"]
+    assert "indirect" not in living
+    assert living["now"]["area_m2"] - living["was"]["area_m2"] == pytest.approx(
+        2.9, abs=0.2
+    )
+    assert all(c["indirect"] for name, c in changed.items() if name != "Living")
+    walls = [c for c in changed.values() if "length" in c.get("now", {})]
+    assert walls
+    assert all(w["now"]["length"] - w["was"]["length"] == 500 for w in walls)
+
+
+async def test_strict_ifc_check(
+    tools: Tools, house: dict[str, Any], tmp_path: Path
+) -> None:
+    """The strict check passes our export and finds a broken rule."""
+    await _walls(tools, house, outline=HOUSE)
+    path = tmp_path / "house.ifc"
+    await tools["bim_export_ifc"](file_path=str(path))
+    good = await tools["bim_validate_ifc"](file_path=str(path), strict=True)
+    assert good["valid"], good["schema_errors"]
+    assert good["checked"] == "schema and rules"
+    # IfcProject must have a name; the plain schema check cannot see that.
+    text = path.read_text()
+    line = next(x for x in text.splitlines() if "=IFCPROJECT(" in x)
+    parts = line.split(",")
+    parts[2] = "$"
+    path.write_text(text.replace(line, ",".join(parts)))
+    assert (await tools["bim_validate_ifc"](file_path=str(path)))["valid"]
+    bad = await tools["bim_validate_ifc"](file_path=str(path), strict=True)
+    assert not bad["valid"]
+    assert any("IfcProject" in e for e in bad["schema_errors"])
+
+
+async def test_a_broken_wall_is_reported(
+    tools: Tools, house: dict[str, Any], bridge: XmlRpcBridge, tmp_path: Path
+) -> None:
+    """An object that FreeCAD cannot build is named, and blocks the export."""
+    walls = await _walls(tools, house, outline=HOUSE)
+    result = await bridge.execute_python(
+        "d = FreeCAD.ActiveDocument\n"
+        f"wall = d.getObject({walls[0]!r})\n"
+        "wall.Base = d.addObject('Part::Feature', 'Empty')\n"
+        "wall.Shape = type(wall.Shape)()\n"
+        "d.recompute()"
+    )
+    assert result.success, result.error_traceback
+    with pytest.raises(ToolError, match=f"Repair these objects first: {walls[0]}"):
+        await tools["bim_export_ifc"](file_path=str(tmp_path / "broken.ifc"))
+
+
+async def test_the_window_shows_the_building(
+    tools: Tools, house: dict[str, Any], bridge: XmlRpcBridge
+) -> None:
+    """With a FreeCAD window, a screenshot shows the walls."""
+    status = await bridge.get_status()
+    if not status.gui_available:
+        pytest.skip("FreeCAD runs without a window")
+    await _walls(tools, house, outline=HOUSE)
+    result = await bridge.execute_python(
+        "import tempfile, os\n"
+        "from PySide import QtGui\n"
+        "import FreeCADGui\n"
+        "view = FreeCADGui.getDocument(FreeCAD.ActiveDocument.Name).activeView()\n"
+        "view.viewIsometric(); view.fitAll()\n"
+        "path = os.path.join(tempfile.mkdtemp(), 'view.png')\n"
+        "view.saveImage(path, 400, 300, 'White')\n"
+        "image = QtGui.QImage(path)\n"
+        "os.remove(path)\n"
+        "white = sum(image.pixelColor(x, y).name() == '#ffffff'\n"
+        "            for x in range(0, 400, 4) for y in range(0, 300, 4))\n"
+        "_result_ = white / 7500"
+    )
+    assert result.success, result.error_traceback
+    assert 0.05 < result.result < 0.9
+
+
+async def test_steel_profiles(tools: Tools, house: dict[str, Any], run: Run) -> None:
+    """Standard profiles have the right section, position and errors."""
+    level = house["ground"]
+    column = await tools["bim_create_column"](
+        level=level, points=[[1000, 1000]], profile="hea200", height=3000
+    )
+    column_id = column["columns"][0]["id"]
+    assert column["columns"][0]["profile"] == "HEA200"
+    # HEA200: 5383 mm2 with fillets; FreeCAD draws it without them.
+    assert await run(_volume(column_id)) == pytest.approx(3 * 0.00508, rel=0.02)
+    beam = await tools["bim_create_beam"](
+        level=level, start=[0, 0], end=[0, 5000], top=3000, profile="IPE200"
+    )
+    beam_id = beam["beam"]["id"]
+    read = (
+        "(lambda b: [b.XMin, b.XMax, b.YMin, b.YMax, b.ZMin, b.ZMax])"
+        f"(doc.getObject({beam_id!r}).Shape.BoundBox)"
+    )
+    assert await run(read) == pytest.approx([-50, 50, 0, 5000, 2800, 3000], abs=0.1)
+    await tools["bim_update_structure"](id=beam_id, profile="IPE300", end=[0, 4000])
+    assert await run(read) == pytest.approx([-75, 75, 0, 4000, 2700, 3000], abs=0.1)
+    await tools["bim_move"](ids=[beam_id], vector=[100, 0], dz=-100)
+    assert await run(read) == pytest.approx([25, 175, 0, 4000, 2600, 2900], abs=0.1)
+    with pytest.raises(ToolError, match=r"similar: .*HEA"):
+        await tools["bim_create_column"](level=level, points=[[0, 0]], profile="HEA205")
+
+
+async def test_pipes_and_ducts(tools: Tools, house: dict[str, Any], run: Run) -> None:
+    """A path becomes segments and bends that follow and disappear together."""
+    level = house["ground"]
+    path = [[0, 0, 100], [3000, 0, 100], [3000, 2000, 100], [3000, 2000, 2500]]
+    pipe = await tools["bim_create_pipe"](level=level, path=path, diameter=100)
+    ids = [p["id"] for p in pipe["pipes"]]
+    assert len(ids) == 3
+    assert len(pipe["fittings"]) == 2
+    # Each 90 degree bend replaces 2 x 100 mm by a quarter circle of 100 mm.
+    metres = 3 + 2 + 2.4 - 4 * 0.1 + 2 * math.pi / 2 * 0.1
+    parts = ids + pipe["fittings"]
+    total = f"sum(doc.getObject(n).Shape.Volume for n in {parts!r}) / 1e9"
+    assert await run(total) == pytest.approx(metres * math.pi * 0.05**2, rel=0.01)
+    await tools["bim_move"](ids=ids, vector=[0, 500])
+    assert await run(total) == pytest.approx(metres * math.pi * 0.05**2, rel=0.01)
+    copied = await tools["bim_copy"](ids=ids, to_level=house["first"])
+    assert len(copied["changes"]["created"]) >= 5
+    await tools["bim_delete"](ids=[ids[2]])
+    left = {e["id"] for e in (await tools["bim_query"](level=level))["elements"]}
+    assert ids[0] in left
+    assert ids[2] not in left
+    assert pipe["fittings"][1] not in left
+    middle = await tools["bim_get_element"](id=ids[1])
+    assert middle["length"] == pytest.approx(1900)
+    duct = await tools["bim_create_pipe"](
+        level=level, kind="duct", path=path[:3], width=400, height=200
+    )
+    assert duct["pipes"][0]["ifc_class"] == "IfcDuctSegment"
+    with pytest.raises(ToolError, match="bends need"):
+        await tools["bim_create_pipe"](
+            level=level, path=[[0, 0, 0], [100, 0, 0], [100, 100, 0]], diameter=100
+        )
+
+
+async def test_rebar_follows_its_beam(
+    tools: Tools, house: dict[str, Any], run: Run
+) -> None:
+    """Bars stay inside the concrete after the element changes, moves or is copied."""
+    level = house["ground"]
+    beam = await tools["bim_create_beam"](
+        level=level, start=[0, 0], end=[3000, 3000], width=300, height=500
+    )
+    column = await tools["bim_create_column"](level=level, points=[[6000, 0]])
+    slab = await tools["bim_create_slab"](
+        level=level, outline=[[0, 8000], [4000, 8000], [4000, 11000], [0, 11000]]
+    )
+    hosts = [beam["beam"]["id"], column["columns"][0]["id"], slab["slab"]["id"]]
+    for host in hosts:
+        bars = await tools["bim_create_rebar"](host=host, amount=4, diameter=16)
+        assert bars["rebar"]["amount"] == 4
+        await tools["bim_create_rebar"](host=host, spacing=200, face="top")
+        if host != hosts[2]:
+            await tools["bim_create_rebar"](
+                host=host, kind="stirrups", spacing=150, diameter=8
+            )
+    outside = (
+        "[round(sum(s.cut(r.Host.Shape).Volume for s in r.Shape.Solids))"
+        " for r in doc.Objects if hasattr(r, 'McpRebar')]"
+    )
+    assert await run(outside) == [0] * 8
+    await tools["bim_update_structure"](id=hosts[0], end=[5000, 1000], height=400)
+    await tools["bim_update_structure"](id=hosts[1], width=400, rotation=30)
+    await tools["bim_move"](ids=hosts[2:], vector=[500, 500])
+    assert await run(outside) == [0] * 8
+    await tools["bim_copy"](ids=hosts, to_level=house["first"])
+    assert await run(outside) == [0] * 16
+    result = await tools["bim_delete"](ids=[hosts[0]])
+    assert len(result["changes"]["deleted"]) == 4
+
+
+async def test_advanced_elements_export(
+    tools: Tools, house: dict[str, Any], run: Run, tmp_path: Path
+) -> None:
+    """Every advanced type has the right size and IFC class, and stays valid."""
+    level = house["ground"]
+    curtain = await tools["bim_create_curtain_wall"](
+        level=level, start=[0, 0], end=[6000, 0], height=3000, panel_height=1500
+    )
+    assert (curtain["curtain_wall"]["columns"], curtain["curtain_wall"]["rows"]) == (
+        5,
+        2,
+    )
+    flat = await tools["bim_create_panel"](level=level, outline=HOUSE, base=100)
+    assert await run(_volume(flat["panel"]["id"])) == pytest.approx(48 * 0.018)
+    standing = await tools["bim_create_panel"](
+        level=level, start=[0, 9000], end=[2000, 9000], height=2500, thickness=20
+    )
+    assert await run(_volume(standing["panel"]["id"])) == pytest.approx(0.1)
+    truss = await tools["bim_create_truss"](
+        level=level, start=[0, 12000], end=[8000, 12000], height=600, end_height=900
+    )
+    box = truss["truss"]["box"]
+    assert box[1][0] - box[0][0] == pytest.approx(8000, abs=100)
+    assert box[1][2] - box[0][2] == pytest.approx(900, abs=60)
+    frame = await tools["bim_create_frame"](
+        level=level,
+        path=[[0, 15000, 0], [0, 15000, 3000], [5000, 15000, 3000], [5000, 15000, 0]],
+        profile="HEA200",
+    )
+    assert await run(_volume(frame["frame"]["id"])) == pytest.approx(
+        11 * 0.00508, rel=0.05
+    )
+    boiler = await tools["bim_create_equipment"](
+        level=level, ifc_class="IfcBoiler", point=[1000, 1000], size=[600, 500, 900]
+    )
+    assert boiler["equipment"]["ifc_class"] == "IfcBoiler"
+    await tools["bim_create_pipe"](
+        level=level, path=[[0, 0, 50], [2000, 0, 50], [2000, 2000, 50]]
+    )
+    await tools["bim_create_pipe"](
+        level=level,
+        kind="duct",
+        path=[[0, 0, 2500], [2000, 0, 2500], [2000, 2000, 2500]],
+        width=300,
+        height=200,
+    )
+    beam = await tools["bim_create_beam"](level=level, start=[0, 500], end=[4000, 500])
+    await tools["bim_create_rebar"](host=beam["beam"]["id"], amount=3)
+    await tools["bim_create_column"](level=level, points=[[0, 0]], profile="HEB200")
+    assert (await tools["bim_get_plan_view"](level=level)) is not None
+    for schema in ("IFC4", "IFC2X3"):
+        path = tmp_path / f"{schema}.ifc"
+        result = await tools["bim_export_ifc"](file_path=str(path), schema=schema)
+        assert result["complete"], (result["missing"], result["class_changed"])
+        checked = await tools["bim_validate_ifc"](file_path=str(path), strict=True)
+        assert checked["valid"], (schema, "\n".join(checked["schema_errors"]))
+        if schema == "IFC4":
+            for name, count in {
+                "IfcCurtainWall": 1,
+                "IfcPlate": 2,
+                "IfcElementAssembly": 1,
+                "IfcMember": 1,
+                "IfcBoiler": 1,
+                "IfcPipeSegment": 2,
+                "IfcPipeFitting": 1,
+                "IfcDuctSegment": 2,
+                "IfcDuctFitting": 1,
+                "IfcReinforcingBar": 1,
+                "IfcColumn": 1,
+            }.items():
+                assert checked["elements"].get(name, 0) >= count, name
