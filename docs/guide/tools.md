@@ -496,6 +496,23 @@ If FreeCAD stops responding, look at `robust-mcp-bridge-activity.log` in
 FreeCAD's user data folder. It lists the BIM operations and permission windows,
 and after 20 seconds without a response also where FreeCAD is stuck.
 
+| Tool                      | IFC class                                          |
+| ------------------------- | -------------------------------------------------- |
+| `bim_create_pipe`         | `IfcPipeSegment`, or `IfcDuctSegment` for ducts    |
+| Fitting at a pipe bend    | `IfcPipeFitting` or `IfcDuctFitting`               |
+| `bim_create_equipment`    | The class you pass, such as `IfcSanitaryTerminal`  |
+| `bim_create_curtain_wall` | `IfcCurtainWall`                                   |
+| `bim_create_panel`        | `IfcPlate`                                         |
+| `bim_create_truss`        | `IfcElementAssembly`                               |
+| `bim_create_frame`        | `IfcMember`                                        |
+| `bim_create_rebar`        | `IfcReinforcingBar`                                |
+
+IFC2X3 lacks some of these classes; the export then uses the closest general one.
+
+Not supported yet: curved walls, stairs with turns, ramps, strip and pad foundations, piles, floor and
+wall coverings, detailed furniture and fixtures, tee and cross pipe fittings,
+connected pipe systems, and rebar in walls, round columns or slabs with openings.
+
 Opening IFC files for editing and FreeCAD's native IFC mode are not supported:
 FreeCAD 26.3 cannot do either with the IfcOpenShell version it includes.
 
