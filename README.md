@@ -1,5 +1,12 @@
 # FreeCAD Robust MCP Server
 
+> **Modified version with BIM tools.** This repository extends
+> [Robust MCP Server](https://github.com/spkane/freecad-addon-robust-mcp-server)
+> 0.8.1 by Sean P. Kane and contributors with tools that design buildings in an open
+> FreeCAD document, export IFC4 and IFC2X3, and read existing IFC files. See
+> [BIM tools](docs/guide/tools.md). It needs FreeCAD 26.3. The badges, packages and
+> links below belong to the original project; its releases do not contain the BIM tools.
+
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![PyPI Version](https://img.shields.io/pypi/v/freecad-robust-mcp)](https://pypi.org/project/freecad-robust-mcp/)
 [![Python Versions](https://img.shields.io/pypi/pyversions/freecad-robust-mcp)](https://pypi.org/project/freecad-robust-mcp/)

@@ -9,7 +9,7 @@ The bridge writes an activity log that shows where FreeCAD is stuck when it stop
 responding, and brings permission windows to the front.
 
 Both components add BIM tools that design buildings in the open document and export
-IFC4 or IFC2X3. The server can limit its offer with `FREECAD_TOOL_GROUPS`.
+IFC4 or IFC2X3. Existing IFC files can be added as fixed shapes. The server can limit its offer with `FREECAD_TOOL_GROUPS`.
 
 ## 0.8.1
 

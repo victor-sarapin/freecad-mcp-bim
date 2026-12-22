@@ -9,6 +9,9 @@ The original MIT terms and copyright notice are retained in LICENSE-MIT, and
 files carrying MIT license identifiers retain those notices. Existing MIT grants
 are not revoked by the adoption of Apache License 2.0 for the project.
 
+This is a modified version. The BIM tools and the bridge activity log were added in
+December 2026 and are not part of the original project's releases.
+
 The XML-RPC protocol design and queue-based thread safety pattern were inspired
 by neka-nat/freecad-mcp, an MIT-licensed project. The implementation in this
 repository is a rewrite.

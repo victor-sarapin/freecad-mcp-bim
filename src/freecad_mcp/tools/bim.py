@@ -219,6 +219,7 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
         level: str | None = None,
         name_contains: str | None = None,
         where: list[Condition] | None = None,
+        imported: bool = False,
         limit: int = 50,
         offset: int = 0,
         doc_name: str | None = None,
@@ -231,6 +232,7 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
             name_contains: Part of the name.
             where: Conditions on result fields ("thickness") or on properties
                 ("Pset_WallCommon.FireRating"); all must hold.
+            imported: Search the imported IFC files instead.
             limit: Page size.
             offset: Number of elements to skip.
             doc_name: Document. Defaults to the active one.
@@ -404,8 +406,8 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
             rooms: Rooms that do not overlap. target_area is in square metres.
             doors: between two rooms, or room for a door to the outside.
             windows: room, and side when more than one side is outside.
-                position is the distance from the start of that wall piece, or
-                "middle" (default).
+                position is the distance from the west or south end of that wall,
+                inside the room, or "middle" (default).
             level: Level id or name. Optional when there is one level.
             outer_thickness: Thickness of outside walls.
             inner_thickness: Thickness of walls between rooms.
@@ -1175,6 +1177,23 @@ def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> No
             file_path: Absolute path that ends with .ifc, on FreeCAD's computer.
             schema: IFC4, or IFC2X3 for older programs.
             levels: Export only these levels.
+            doc_name: Document. Defaults to the active one.
+        """
+
+    @file_tool(mcp)
+    @forward
+    async def bim_import_ifc(
+        file_path: str, dry_run: bool = False, doc_name: str | None = None
+    ) -> dict[str, Any]:
+        """Add an existing IFC file to the open document, to look at or build on.
+
+        Its elements become fixed shapes with their IFC data. Read them with
+        bim_query(imported=true) and bim_get_element; they cannot be changed and
+        are not part of bim_export_ifc. bim_delete removes the whole import.
+
+        Args:
+            file_path: Absolute path on FreeCAD's computer.
+            dry_run: Report the effect and undo it.
             doc_name: Document. Defaults to the active one.
         """
 

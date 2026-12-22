@@ -41,6 +41,7 @@ _FILE_TARGETS = {
     "cam_import_tool_library": ("file_path", "read", "path"),
     "cam_export_tool_library": ("file_path", "write", "path"),
     "bim_export_ifc": ("file_path", "write", "path"),
+    "bim_import_ifc": ("file_path", "read", "path"),
     "bim_validate_ifc": ("file_path", "read", "path"),
     "read_macro": ("macro_name", "read", "macro"),
     "delete_macro": ("macro_name", "delete", "macro"),

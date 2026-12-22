@@ -1639,6 +1639,11 @@ Check with: sketch.DoF gives the DoF count (0 = fully constrained).""",
                             "key_params": ["file_path"],
                         },
                         {
+                            "name": "bim_import_ifc",
+                            "description": "Add an existing IFC file to the document as fixed shapes",
+                            "key_params": ["file_path"],
+                        },
+                        {
                             "name": "bim_validate_ifc",
                             "description": "Check an IFC file against its schema and count its elements",
                             "key_params": ["file_path"],

@@ -878,3 +878,168 @@ async def test_advanced_elements_move_copy_and_delete(
         assert copied["changes"]["created"], name
         await tools["bim_delete"](ids=[name])
         assert await run(f"doc.getObject({name!r}) is None"), name
+
+
+async def test_door_positions_and_rooms_reached_by_stairs(
+    tools: Tools, house: dict[str, Any], run: Run
+) -> None:
+    """Positions count from the west or south; stairs count as access."""
+    rooms = [
+        {"name": "Hall", "origin": [0, 0], "size": [2000, 6000]},
+        {"name": "Bath", "origin": [0, 6000], "size": [2000, 2000]},
+        {"name": "Living", "origin": [2000, 0], "size": [4000, 8000]},
+    ]
+    made = await tools["bim_create_layout"](
+        level=house["ground"],
+        rooms=rooms,
+        doors=[
+            {"room": "Hall", "side": "south", "width": 1000, "position": 200},
+            {"between": ["Hall", "Bath"], "width": 800, "position": 300},
+            {"between": ["Bath", "Living"], "width": 800, "position": 100},
+            {"room": "Living", "side": "north", "width": 900, "position": 400},
+            {"room": "Living", "side": "east", "width": 900, "position": 500},
+        ],
+    )
+    boxes = [
+        await run(
+            f"(lambda b: [b.XMin, b.YMin])(doc.getObject({o['id']!r}).Shape.BoundBox)"
+        )
+        for o in made["openings"]
+    ]
+    # Inside corners: 150 mm at outer walls, 60 mm at inner walls.
+    assert boxes[0][0] == pytest.approx(350, abs=1)
+    assert boxes[1][0] == pytest.approx(450, abs=1)
+    assert boxes[2][1] == pytest.approx(6160, abs=1)
+    assert boxes[3][0] == pytest.approx(2460, abs=1)
+    assert boxes[4][1] == pytest.approx(650, abs=1)
+    with pytest.raises(ToolError, match="from its west end"):
+        await tools["bim_create_layout"](
+            level=house["first"],
+            rooms=rooms,
+            doors=[{"between": ["Hall", "Bath"], "width": 800, "position": 1500}],
+        )
+    await tools["bim_create_layout"](level=house["first"], rooms=rooms[:1])
+    check = await tools["bim_check_layout"](level=house["first"])
+    assert [p.split(") ")[1] for p in check["problems"]] == ["has no door"]
+    await tools["bim_create_stairs"](
+        level=house["ground"], start=[150, 1000], direction=90, width=900
+    )
+    assert (await tools["bim_check_layout"](level=house["first"]))["ok"]
+
+
+async def test_parapet_beside_a_higher_corner(
+    tools: Tools, house: dict[str, Any], run: Run
+) -> None:
+    """Lower walls end at a corner; they do not open it."""
+    level = house["ground"]
+    main = await tools["bim_create_walls"](
+        level=level, outline=[[0, 0], [4000, 0], [4000, 6000], [0, 6000]], thickness=300
+    )
+    ids = [w["id"] for w in main["walls"]]
+    total = f"sum(doc.getObject(n).Shape.Volume for n in {ids!r}) / 1e9"
+    before = await run(total)
+    assert before == pytest.approx((4.3 * 6.3 - 3.7 * 5.7) * 2.8, rel=1e-6)
+    parapet = await tools["bim_create_walls"](
+        level=level,
+        path=[[4000, 0], [7000, 0], [7000, 6000], [4000, 6000]],
+        thickness=200,
+        height=1000,
+    )
+    assert await run(total) == pytest.approx(before, rel=1e-9)
+    first = parapet["walls"][0]["id"]
+    west = await run(f"doc.getObject({first!r}).Shape.BoundBox.XMin")
+    assert west == pytest.approx(4150, abs=0.1)
+
+
+async def test_layers_on_many_walls_keep_openings(
+    tools: Tools, house: dict[str, Any]
+) -> None:
+    """New layers change all walls at once and leave the windows in place."""
+    level = house["ground"]
+    walls = await tools["bim_create_walls"](level=level, outline=HOUSE, thickness=300)
+    ids = [w["id"] for w in walls["walls"]]
+    window = await tools["bim_add_opening"](wall=ids[0], offset=1000, width=1500)
+    layers = [
+        {"material": "Brick", "thickness": 250},
+        {"material": "Insulation", "thickness": 150},
+    ]
+    await tools["bim_set_material"](ids=ids, layers=layers)
+    for name in ids:
+        assert (await tools["bim_get_element"](id=name))["thickness"] == 400
+    after = await tools["bim_get_element"](id=window["opening"]["id"])
+    assert after["offset"] == pytest.approx(1000)
+    assert after["width"] == pytest.approx(1500)
+
+
+async def test_import_an_ifc_file(
+    tools: Tools, house: dict[str, Any], run: Run, tmp_path: Path
+) -> None:
+    """An imported file is complete, readable, separate and removable."""
+    if not (await tools["bim_get_capabilities"]())["ifc_import"]:
+        pytest.skip("This FreeCAD build cannot import IFC")
+    level = house["ground"]
+    await tools["bim_create_layout"](
+        level=level, rooms=ROOMS, doors=DOORS, windows=WINDOWS
+    )
+    walls = (await tools["bim_query"](ifc_class="IfcWall"))["elements"]
+    await tools["bim_set_properties"](
+        ids=[walls[0]["id"]], property_sets={"Pset_WallCommon": {"FireRating": "R60"}}
+    )
+    own = await tools["bim_get_quantities"]()
+    names = [w["id"] for w in walls]
+    volume = await run(f"sum(doc.getObject(n).Shape.Volume for n in {names!r}) / 1e9")
+    for schema in ("IFC4", "IFC2X3"):
+        path = str(tmp_path / f"{schema}.ifc")
+        await tools["bim_export_ifc"](file_path=path, schema=schema)
+        result = await tools["bim_import_ifc"](file_path=path)
+        project = result["imported"]
+        assert project["schema"] == schema
+        assert project["elements"]["IfcWall"] == len(walls)
+        assert project["elements"]["IfcDoor"] == len(DOORS)
+        assert project["elements"]["IfcSpace"] == len(ROOMS)
+        assert [x["elevation"] for x in project["levels"]] == [0, 2800]
+        assert not result["warnings"]
+        found = await tools["bim_query"](imported=True, ifc_class="IfcWall")
+        assert sum(w["volume_m3"] for w in found["elements"]) == pytest.approx(
+            volume, rel=1e-3
+        )
+        rated = await tools["bim_query"](
+            imported=True,
+            where=[{"field": "Pset_WallCommon.FireRating", "value": "R60"}],
+        )
+        # FreeCAD makes the name unique, because the original is still there.
+        assert len(rated["elements"]) == 1
+        wall = rated["elements"][0]["id"]
+        sets = (await tools["bim_get_element"](id=wall))["property_sets"]
+        assert sets["Pset_WallCommon"]["FireRating"] == "R60"
+        # The building itself is unchanged and its tools ignore the import.
+        assert await tools["bim_get_quantities"]() == own
+        with pytest.raises(ToolError, match="imported IFC file"):
+            await tools["bim_update_wall"](id=wall, height=1000)
+        with pytest.raises(ToolError, match="whole import"):
+            await tools["bim_delete"](ids=[wall])
+        again = await tools["bim_export_ifc"](file_path=str(tmp_path / "again.ifc"))
+        assert again["exported"]["IfcWall"] == len(walls)
+        assert "not_exported" in again
+        structure = await tools["bim_get_structure"]()
+        assert [p["id"] for p in structure["imported_ifc"]] == [project["id"]]
+        await tools["bim_delete"](ids=[project["id"]])
+        left = "[o.Name for o in doc.Objects if 'StepId' in o.PropertiesList]"
+        assert await run(left) == []
+        assert await tools["bim_get_quantities"]() == own
+
+
+async def test_exported_door_sizes_are_in_file_units(
+    tools: Tools, house: dict[str, Any], tmp_path: Path
+) -> None:
+    """Other programs read door and window sizes from these two values."""
+    walls = await tools["bim_create_walls"](level=house["ground"], outline=HOUSE)
+    await tools["bim_add_opening"](
+        wall=walls["walls"][0]["id"], kind="door", offset=1000, width=900
+    )
+    for schema in ("IFC4", "IFC2X3"):
+        path = tmp_path / f"{schema}.ifc"
+        await tools["bim_export_ifc"](file_path=str(path), schema=schema)
+        line = next(x for x in path.read_text().splitlines() if "=IFCDOOR(" in x)
+        assert ",2.1" in line
+        assert ",0.9" in line

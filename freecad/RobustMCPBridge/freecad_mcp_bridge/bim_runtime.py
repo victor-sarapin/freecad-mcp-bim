@@ -36,6 +36,7 @@ import types
 import uuid
 from contextlib import contextmanager, nullcontext, suppress
 from inspect import signature
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import FreeCAD
@@ -124,14 +125,22 @@ def _xyz(point: Any) -> list[float]:
     return [_r(point.x), _r(point.y), _r(point.z)]
 
 
-def _find(doc: Any, ref: Any) -> Any:
-    """Find an object by id (internal name) or by unique label."""
+def _find(doc: Any, ref: Any, *, imported: bool = False) -> Any:
+    """Find an object by id (internal name) or by unique label.
+
+    Objects of an imported IFC file are only found when asked for.
+    """
     if not isinstance(ref, str) or not ref:
         raise BimError("An object id must be a non-empty string")
     obj = doc.getObject(ref)
     if obj is not None:
+        if _is_imported(obj) and not imported:
+            raise BimError(
+                f"{obj.Name} ({obj.Label}) belongs to an imported IFC file. It is a "
+                "fixed shape: it can be read, but not changed"
+            )
         return obj
-    found = doc.getObjectsByLabel(ref)
+    found = [o for o in doc.getObjectsByLabel(ref) if imported or not _is_imported(o)]
     if len(found) == 1:
         return found[0]
     if found:
@@ -140,8 +149,16 @@ def _find(doc: Any, ref: Any) -> Any:
     raise BimError(f"No object {ref!r} in document {doc.Name!r}")
 
 
+def _is_imported(obj: Any) -> bool:
+    """An object that FreeCAD's IFC importer made from an entity of a file."""
+    return "StepId" in obj.PropertiesList and "Class" in obj.PropertiesList
+
+
 def _type(obj: Any) -> str:
     import Draft
+
+    if _is_imported(obj):
+        return "Imported"  # some of them look like normal levels and buildings
 
     return str(Draft.getType(obj))
 
@@ -173,6 +190,8 @@ _KINDS = {
 
 def _kind(obj: Any) -> str | None:
     """Kind of a building element, or None for helpers and containers."""
+    if _is_imported(obj):
+        return None
     kind = _KINDS.get(_type(obj))
     if _type(obj) == "Pipe":  # stair railings are pipes too
         return "other" if _ifc(obj) == "IfcRailing" else "pipe"
@@ -527,7 +546,9 @@ def _reach(axis: _Axis, point: Any, outward: Any, other: _Axis) -> Any:
     return max(near, -limit), min(far, limit)
 
 
-def _end_adjustment(axis: _Axis, at_start: bool, axes: list[_Axis]) -> float:
+def _end_adjustment(  # noqa: PLR0911
+    axis: _Axis, at_start: bool, axes: list[_Axis]
+) -> float:
     """How far to extend (+) or shorten (-) one end so that walls just touch."""
     point = axis.start if at_start else axis.end
     outward = axis.dir * (-1 if at_start else 1)
@@ -550,6 +571,16 @@ def _end_adjustment(axis: _Axis, at_start: bool, axes: list[_Axis]) -> float:
         return min((r[0] for r in reaches), default=0.0)
     if not corner:
         return 0.0
+    # Lower walls, such as a parapet, end at the corner that the tallest ones make.
+    height = max(o.wall.Height.Value for o in (axis, *corner))
+    tall = [o for o in (axis, *corner) if o.wall.Height.Value > height - TOL]
+    if len(tall) <= len(corner) and any(
+        abs(o.dir.dot(tall[0].dir)) < 0.999 for o in tall[1:]
+    ):
+        if axis not in tall:
+            reaches = [r for r in (_reach(axis, point, outward, o) for o in tall) if r]
+            return min((r[0] for r in reaches), default=0.0)
+        corner = [o for o in tall if o is not axis]
     if any(abs(o.dir.dot(axis.dir)) > 0.999 for o in corner):
         return 0.0  # the wall continues straight on
     for i, first in enumerate(corner):
@@ -923,19 +954,32 @@ def update_wall(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
             connected=bool(args.get("move_connected", True)),
         )
     else:
-        infos = [(o, _opening_info(o, axis)) for o in _openings_of(wall)]
-        level = _level_of(wall)
-        if level:
-            if "McpStart" not in wall.PropertiesList:
-                _set_axis(wall, axis.start, axis.end, axis.z)
-            _join_level(level)
-        doc.recompute()
-        axis = _need_axis(wall)
-        for opening, info in infos:
-            _place_opening(opening, axis, info["offset"], info["sill"])
-            _check_opening(axis, info, ignore=opening)
-        doc.recompute()
+        _rejoin(doc, [axis])
     return {"wall": _describe(wall)}
+
+
+def _rejoin(doc: Any, axes: list[_Axis]) -> None:
+    """Join walls again after a new thickness or height, with one recompute."""
+    infos = [
+        (axis.wall, o, _opening_info(o, axis))
+        for axis in axes
+        for o in _openings_of(axis.wall)
+    ]
+    levels = {}
+    for axis in axes:
+        level = _level_of(axis.wall)
+        if level:
+            if "McpStart" not in axis.wall.PropertiesList:
+                _set_axis(axis.wall, axis.start, axis.end, axis.z)
+            levels[level.Name] = level
+    for level in levels.values():
+        _join_level(level)
+    doc.recompute()
+    for wall, opening, info in infos:
+        axis = _need_axis(wall)
+        _place_opening(opening, axis, info["offset"], info["sill"])
+        _check_opening(axis, info, ignore=opening)
+    doc.recompute()
 
 
 @_operation("move_walls", changes=True)
@@ -2454,6 +2498,21 @@ def _door_rooms(opening: Any, spaces: list[Any]) -> list[Any]:
     return result
 
 
+def _stairs_at(doc: Any, level: Any) -> list[tuple[Any, Any]]:
+    """Stairs that start or end on a level, each with its rectangle in plan."""
+    levels = sorted(_levels(doc), key=lambda item: item.Placement.Base.z)
+    below = levels[: levels.index(level)][-1:] if level in levels else []
+    result = []
+    for owner in [*below, level]:
+        for item in owner.Group:
+            if _type(item) == "Stairs" and not item.Shape.isNull():
+                box = item.Shape.BoundBox
+                low, high = V(box.XMin, box.YMin, 0), V(box.XMax, box.YMax, 0)
+                corners = [low, V(high.x, low.y, 0), high, V(low.x, high.y, 0)]
+                result.append((item, _face(corners, 0)))
+    return result
+
+
 @_operation("check_layout", changes=False)
 def check_layout(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     """Check rooms for overlaps, missing doors and areas below target."""
@@ -2474,6 +2533,10 @@ def check_layout(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
                     links[space.Name] |= {
                         o.Name for o in sides if o.Name != space.Name
                     } or {"outside"}
+        for stairs, reached in _stairs_at(doc, level):
+            for space in spaces:
+                if faces[space.Name].common(reached).Area > reached.Area / 2:
+                    links[space.Name].add(stairs.Name)
         for i, space in enumerate(spaces):
             area = faces[space.Name].Area / 1e6
             target = float(getattr(space, "McpTargetArea", 0) or 0) / 1e6
@@ -2488,7 +2551,7 @@ def check_layout(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
                     "connects_to": sorted(links[space.Name]),
                 }
             )
-            if not doors[space.Name]:
+            if not links[space.Name]:
                 problems.append(f"{space.Label} ({space.Name}) has no door")
             if target and area < target - 0.005:
                 problems.append(
@@ -2860,13 +2923,23 @@ def _layout_opening(
         raise BimError(f"{what}: no wall between {wanted[0]!r} and {wanted[1]!r}")
     axis, start, end = max(options, key=lambda o: o[2] - o[1])
     width = _length(item.get("width", _DEFAULT_SIZES[kind][0]), f"{what}.width")
+    if width > end - start + TOL:
+        raise BimError(f"{what}: only {end - start:.0f} mm of wall is available")
     position = item.get("position", "middle")
     if position == "middle":
         offset = (start + end - width) / 2
     else:
-        offset = start + _length(position, f"{what}.position")
-    if width > end - start + TOL:
-        raise BimError(f"{what}: only {end - start:.0f} mm of wall is available")
+        # Callers know the plan, not the direction in which a wall was drawn.
+        near = _length(position, f"{what}.position")
+        if near < 0 or near + width > end - start + TOL:
+            corner = "south" if abs(axis.dir.y) > abs(axis.dir.x) else "west"
+            raise BimError(
+                f"{what}: position {near:.0f} plus width {width:.0f} does not fit; "
+                f"{end - start:.0f} mm of wall is free, from its {corner} end"
+            )
+        x, y = round(axis.dir.x, 6), round(axis.dir.y, 6)
+        backwards = y < 0 if abs(y) > abs(x) else x < 0
+        offset = end - near - width if backwards else start + near
     extra = {k: item[k] for k in ("height", "sill", "preset", "name") if k in item}
     try:
         return add_opening(
@@ -3165,13 +3238,18 @@ def get_structure(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         ]
     if _grids(doc):
         result["grids"] = [g.Name for g in _grids(doc)]
+    projects = _imported_projects(doc)
+    if projects:
+        result["imported_ifc"] = [_describe_import(p) for p in projects]
     return result
 
 
 @_operation("get_element", changes=False)
 def get_element(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     """One element in full."""
-    obj = _find(doc, args.get("id"))
+    obj = _find(doc, args.get("id"), imported=True)
+    if _is_imported(obj):
+        return _imported_element(obj)
     if _is_container(obj) == "level":
         return _describe_level(obj)
     if not _kind(obj):
@@ -3221,7 +3299,18 @@ _COMPARE = {
 @_operation("query", changes=False)
 def query(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     """Filter elements by class, level, name, room side or value."""
-    level = _level(doc, args["level"]) if args.get("level") else None
+    if args.get("imported"):
+        candidates = [o for p in _imported_projects(doc) for o in _imported_products(p)]
+        level = args.get("level")
+        if level:
+            level = _find(doc, level, imported=True)
+            if getattr(level, "Class", "") != "IfcBuildingStorey":
+                raise BimError(f"{args['level']!r} is not a level of an imported file")
+        read, on_level, class_of = _describe_imported, _imported_level, _imported_class
+    else:
+        candidates = _elements(doc)
+        level = _level(doc, args["level"]) if args.get("level") else None
+        read, on_level, class_of = _describe, _level_of, _ifc
     wanted = args.get("ifc_class")
     if wanted and not str(wanted).lower().startswith("ifc"):
         wanted = f"Ifc{wanted}"
@@ -3229,14 +3318,14 @@ def query(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     limit = min(max(int(args.get("limit", 50)), 1), MAX_LIST)
     offset = max(int(args.get("offset", 0)), 0)
     found = []
-    for obj in _elements(doc):
-        if wanted and (_ifc(obj) or "").lower() != str(wanted).lower():
+    for obj in candidates:
+        if wanted and (class_of(obj) or "").lower() != str(wanted).lower():
             continue
-        if level and _level_of(obj) != level:
+        if level and on_level(obj) != level:
             continue
         if text and text not in obj.Label.lower():
             continue
-        data = _describe(obj)
+        data = read(obj)
         if all(_matches(obj, data, c) for c in args.get("where") or []):
             found.append(data)
     page = found[offset : offset + limit]
@@ -3255,7 +3344,8 @@ def _matches(obj: Any, data: dict[str, Any], condition: Any) -> bool:
     field, expected = str(condition["field"]), condition.get("value")
     if "." in field:
         pset, _, name = field.partition(".")
-        actual = _psets(obj).get(pset, {}).get(name)
+        sets = _imported_psets(obj) if _is_imported(obj) else _psets(obj)
+        actual = sets.get(pset, {}).get(name)
     else:
         actual = data.get(field)
     if actual is None:
@@ -3683,9 +3773,22 @@ def copy(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
 @_operation("delete", changes=True)
 def delete(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     """Delete elements with their openings and helper geometry."""
-    objects = [_find(doc, n) for n in args.get("ids") or []]
+    objects = [_find(doc, n, imported=True) for n in args.get("ids") or []]
     if not objects:
         raise BimError("Pass the ids of the elements to delete")
+    for obj in [o for o in objects if _is_imported(o)]:
+        if obj.Class != "IfcProject":
+            raise BimError(
+                f"{obj.Name} ({obj.Label}) belongs to an imported IFC file; only the "
+                "whole import can be deleted, by the id of its project"
+            )
+        objects.remove(obj)
+        names = [o.Name for o in (obj, *obj.OutListRecursive) if _is_imported(o)]
+        for name in names:
+            if doc.getObject(name):
+                doc.removeObject(name)
+    if not objects:
+        return {}
     # A caller that lists a roof together with its outline means the roof: the
     # outline goes with it below, so it is not a mistake.
     owned = {
@@ -3929,11 +4032,13 @@ def set_material(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         assigned.Names = [p.Label for p in parts]
         assigned.Materials = parts
         assigned.Thicknesses = sizes
+        if any(_type(obj) != "Wall" for obj in objects):
+            raise BimError("Layers are supported on walls only")
+        axes = [_need_axis(obj) for obj in objects]
         for obj in objects:
-            if _type(obj) != "Wall":
-                raise BimError("Layers are supported on walls only")
             obj.Material = assigned
-            update_wall(doc, {"id": obj.Name, "thickness": sum(sizes)})
+            obj.Width = sum(sizes)
+        _rejoin(doc, axes)
     doc.recompute()
     return {"elements": {o.Name: _material(o) for o in objects}}
 
@@ -4183,6 +4288,12 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
                 role = str(getattr(obj, "PredefinedType", ""))
                 known = role in ("MAIN", "LIGATURE", "SHEAR", "EDGE")
                 bar.BarRole = role if known else "NOTDEFINED"
+    # The exporter writes these sizes in mm into a file in metres, or not at all.
+    for obj in expected:
+        product = products.get(uids[obj.Name])
+        if product is not None and product.is_a() in ("IfcDoor", "IfcWindow"):
+            product.OverallWidth = float(obj.Width) * scale
+            product.OverallHeight = float(obj.Height) * scale
     if model.schema == "IFC2X3":
         for assembly in model.by_type("IfcElementAssembly"):
             assembly.PredefinedType = assembly.PredefinedType or "NOTDEFINED"
@@ -4361,6 +4472,176 @@ def export_ifc(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         "missing": missing,
         "class_changed": changed,
         "schema_errors": errors[:50],
+        **(
+            {"not_exported": "Elements of imported IFC files are not in this file"}
+            if _imported_projects(doc)
+            else {}
+        ),
+    }
+
+
+def _imported_projects(doc: Any) -> list[Any]:
+    return [o for o in doc.Objects if _is_imported(o) and o.Class == "IfcProject"]
+
+
+_SPATIAL = ("IfcProject", "IfcSite", "IfcBuilding", "IfcBuildingStorey")
+
+
+def _imported_products(project: Any) -> list[Any]:
+    return [
+        o
+        for o in project.OutListRecursive
+        if _is_imported(o) and o.Class not in _SPATIAL and "Shape" in o.PropertiesList
+    ]
+
+
+def _imported_class(obj: Any) -> str:
+    return str(obj.Class)
+
+
+def _imported_level(obj: Any) -> Any:
+    return next(
+        (
+            o
+            for o in obj.InListRecursive
+            if _is_imported(o) and o.Class == "IfcBuildingStorey"
+        ),
+        None,
+    )
+
+
+def _imported_psets(obj: Any) -> dict[str, dict[str, Any]]:
+    """Property sets, read from the imported file."""
+    from ifcopenshell.util import element as ifc_element
+    from nativeifc import ifc_tools
+
+    try:
+        element = ifc_tools.get_ifc_element(obj)
+        sets = ifc_element.get_psets(element) if element else {}
+    except Exception as error:
+        raise BimError(
+            f"Cannot read the properties of {obj.Name}; is the IFC file still at "
+            f"the place it was imported from? ({error})"
+        ) from error
+    return {
+        name: {k: v for k, v in values.items() if k != "id"}
+        for name, values in sets.items()
+    }
+
+
+def _describe_imported(obj: Any) -> dict[str, Any]:
+    """An element of an imported file: a shape with its IFC data."""
+    level = _imported_level(obj)
+    data: dict[str, Any] = {
+        "id": obj.Name,
+        "name": obj.Label,
+        "kind": "imported",
+        "ifc_class": obj.Class,
+        "level": level.Name if level else None,
+        "global_id": getattr(obj, "GlobalId", None),
+    }
+    if not obj.Shape.isNull() and obj.Shape.BoundBox.isValid():
+        box = obj.Shape.BoundBox
+        data["box"] = [
+            _xyz(V(box.XMin, box.YMin, box.ZMin)),
+            _xyz(V(box.XMax, box.YMax, box.ZMax)),
+        ]
+        # The importer adds the faces of doors and windows to their wall.
+        volume = sum(solid.Volume for solid in obj.Shape.Solids)
+        data["volume_m3"] = _r(volume / 1e9, 4)
+    return data
+
+
+def _imported_element(obj: Any) -> dict[str, Any]:
+    if obj.Class == "IfcProject":
+        return _describe_import(obj)
+    if "Shape" not in obj.PropertiesList:
+        return {"id": obj.Name, "name": obj.Label, "ifc_class": obj.Class}
+    data = _describe_imported(obj)
+    data["predefined_type"] = getattr(obj, "PredefinedType", None) or None
+    data["property_sets"] = _imported_psets(obj)
+    return data
+
+
+def _describe_import(project: Any) -> dict[str, Any]:
+    """An imported file: its levels and the number of elements by class."""
+    inside = [o for o in project.OutListRecursive if _is_imported(o)]
+    products = _imported_products(project)
+    counts: dict[str, int] = {}
+    for obj in products:
+        counts[obj.Class] = counts.get(obj.Class, 0) + 1
+    levels = [o for o in inside if o.Class == "IfcBuildingStorey"]
+    return {
+        "id": project.Name,
+        "name": project.Label,
+        "file_path": getattr(project, "IfcFilePath", None),
+        "schema": getattr(project, "Schema", None),
+        "levels": [
+            {"id": o.Name, "name": o.Label, "elevation": _r(float(o.Elevation))}
+            for o in sorted(levels, key=lambda o: float(o.Elevation))
+        ],
+        "elements": counts,
+    }
+
+
+@_operation("import_ifc", changes=True)
+def import_ifc(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Add an IFC file to the document with FreeCAD's own importer."""
+    import ifcopenshell
+
+    path = str(args.get("file_path") or "")
+    try:
+        model = ifcopenshell.open(path)
+    except Exception as error:
+        raise BimError(f"Cannot read {path!r} as IFC: {error}") from error
+    if not model.by_type("IfcProject"):
+        raise BimError(f"{path!r} has no IfcProject")
+    warnings = []
+    same = [p.Name for p in _imported_projects(doc) if p.IfcFilePath == path]
+    if same:
+        warnings.append(f"This file is already in the document as {', '.join(same)}")
+    before = {o.Name for o in doc.Objects}
+    try:
+        from nativeifc import ifc_import
+
+        # Strategy 2 loads all elements, shape mode 0 their full geometry.
+        ifc_import.insert(
+            path,
+            doc.Name,
+            strategy=2,
+            shapemode=0,
+            switchwb=False,
+            silent=True,
+            singledoc=False,
+        )
+    except Exception as error:
+        raise BimError(
+            f"FreeCAD's own IFC importer failed ({type(error).__name__}: {error}). "
+            "It needs FreeCAD 26.3 or later"
+        ) from error
+    projects = [p for p in _imported_projects(doc) if p.Name not in before]
+    if not projects:
+        raise BimError("FreeCAD's IFC importer added nothing to the document")
+    project = projects[0]
+    products = _imported_products(project)
+    # Rooms are read, but FreeCAD's importer leaves their shape out.
+    empty = [o for o in products if o.Shape.isNull() or not o.Shape.Faces]
+    empty = [o for o in empty if o.Class != "IfcSpace"]
+    if empty:
+        names = ", ".join(f"{o.Name} ({o.Label})" for o in empty[:20])
+        warnings.append(f"{len(empty)} elements have no geometry: {names}")
+    if len(before) == 0 and FreeCAD.GuiUp:
+        with suppress(Exception):
+            import FreeCADGui
+
+            view = FreeCADGui.getDocument(doc.Name).activeView()
+            view.viewIsometric()
+            view.fitAll()
+    return {
+        "imported": _describe_import(project),
+        "editable": "None of these elements. They are fixed shapes with their IFC "
+        "data; new elements can be built next to them",
+        "warnings": warnings,
     }
 
 
@@ -4393,7 +4674,7 @@ _ARGUMENTS = {
     "capabilities": "",
     "get_structure": "elements",
     "get_element": "id",
-    "query": "ifc_class level name_contains where limit offset",
+    "query": "ifc_class level name_contains where imported limit offset",
     "get_selection": "",
     "get_quantities": "level",
     "get_areas": "",
@@ -4435,6 +4716,7 @@ _ARGUMENTS = {
     "set_object_properties": "id values expected_revision",
     "apply_changes": "changes",
     "export_ifc": "file_path schema levels",
+    "import_ifc": "file_path",
     "validate_ifc": "file_path strict",
 }
 
@@ -4542,18 +4824,28 @@ def capabilities(doc: Any, _args: dict[str, Any]) -> dict[str, Any]:
         version = str(ifcopenshell.version)
         info["ifcopenshell_version"] = version
         info["ifc_export"] = True
-        with suppress(Exception):
-            entity = ifcopenshell.file(schema="IFC4").create_entity("IfcWall")
-            info["native_ifc"] = hasattr(entity, "wrapped_data")
+        info["ifc_import"] = _can_import(ifcopenshell)
     except ImportError:
         info["ifcopenshell_version"] = None
         info["ifc_export"] = False
-    if info.get("native_ifc") is False:
-        info["notes"] = [
-            "FreeCAD's native IFC mode does not work with this IfcOpenShell version. "
-            "Use the normal BIM objects and bim_export_ifc."
-        ]
+        info["ifc_import"] = False
+    info["notes"] = [
+        "Elements of an imported IFC file are fixed shapes. Create editable ones "
+        "with the other tools."
+    ]
     return info
+
+
+def _can_import(ifcopenshell: Any) -> bool:
+    """Builds before the 26.3 release use a part that IfcOpenShell 0.9 dropped."""
+    try:
+        from nativeifc import ifc_tools
+
+        source = Path(str(ifc_tools.__file__)).read_text(encoding="utf-8")
+        entity = ifcopenshell.file(schema="IFC4").create_entity("IfcWall")
+    except Exception:
+        return False
+    return "wrapped_data" not in source or hasattr(entity, "wrapped_data")
 
 
 # ---------------------------------------------------------------------------
@@ -4572,7 +4864,10 @@ def _state(obj: Any) -> dict[str, Any]:
 def _snapshot(doc: Any) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     for obj in doc.Objects:
-        if _kind(obj):
+        if _is_imported(obj):
+            if obj.Class == "IfcProject":
+                result[obj.Name] = {"name": obj.Label}
+        elif _kind(obj):
             try:
                 result[obj.Name] = _state(obj)
             except Exception:
@@ -4620,6 +4915,8 @@ def _named(value: Any) -> set[str]:
 def _broken(doc: Any) -> dict[str, Any]:
     result = {}
     for obj in doc.Objects:
+        if _is_imported(obj):
+            continue  # the file's own geometry; reported by import_ifc
         # A plain opening has no shape of its own, so openings are not checked.
         empty = (
             _kind(obj) not in (None, "opening")

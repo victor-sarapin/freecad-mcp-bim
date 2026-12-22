@@ -54,9 +54,8 @@ building or write a script to make a small change.
 - Do not use primitives (`create_box`) or PartDesign for building elements.
 
 ## Limits
-- IFC files can be exported but not opened for editing: FreeCAD 26.3 cannot
-  import them with its IfcOpenShell version. FreeCAD's native IFC mode does not
-  work either.
+- `bim_import_ifc` adds an existing IFC file as fixed shapes. Read them with
+  `bim_query(imported=true)`; to change one, build a new element in its place.
 - Sloped roofs, pipes, trusses, frames, panels and curtain walls cannot be
   reshaped: delete them and create them again.
 - Rebar is drawn, not calculated. Say so when it matters.

@@ -480,6 +480,7 @@ changed or deleted. Lengths are millimetres ("3.2 m" also works), plan points ar
 | `bim_set_object_properties` | Set plain FreeCAD properties for which there is no other bim_ tool       |
 | `bim_apply_changes`         | Run several bim_ changes as one undo step: all of them or none           |
 | `bim_export_ifc`            | Export the building to an IFC file, read it back and check it            |
+| `bim_import_ifc`            | Add an existing IFC file to the document as fixed shapes                 |
 | `bim_validate_ifc`          | Check an IFC file against its schema and count its elements              |
 
 All tools that change something accept `dry_run`. Their `changes` list the old
@@ -513,8 +514,11 @@ Not supported yet: curved walls, stairs with turns, ramps, strip and pad foundat
 wall coverings, detailed furniture and fixtures, tee and cross pipe fittings,
 connected pipe systems, and rebar in walls, round columns or slabs with openings.
 
-Opening IFC files for editing and FreeCAD's native IFC mode are not supported:
-FreeCAD 26.3 cannot do either with the IfcOpenShell version it includes.
+`bim_import_ifc` uses FreeCAD's own importer and needs the FreeCAD 26.3 release;
+earlier 26.3 builds cannot read IFC with IfcOpenShell 0.9. Imported elements are
+fixed shapes with their IFC data. They can be read with `bim_query(imported=true)`
+and `bim_get_element`, but not changed, and `bim_export_ifc` leaves them out. The
+imported file must stay where it is, because FreeCAD reads the data from it.
 
 ---
 

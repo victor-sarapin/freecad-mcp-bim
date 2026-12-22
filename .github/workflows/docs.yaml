@@ -48,6 +48,8 @@ concurrency:
 
 jobs:
   deploy:
+    # The published documentation belongs to the original project.
+    if: github.repository == 'spkane/freecad-addon-robust-mcp-server'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
