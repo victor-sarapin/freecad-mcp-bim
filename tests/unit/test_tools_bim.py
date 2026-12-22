@@ -199,3 +199,13 @@ async def test_misspelled_nested_arguments_are_refused() -> None:
     rooms = [{"name": "Hall", "orign": [0, 0], "size": [3000, 3000]}]
     with pytest.raises(ToolError, match="orign"):
         await server.call_tool("bim_create_layout", {"rooms": rooms})
+
+
+def test_instructions_only_when_bim_is_chosen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clients such as OpenCode show the server's instructions to the model."""
+    from freecad_mcp.server import _instructions
+
+    monkeypatch.delenv("FREECAD_TOOL_GROUPS", raising=False)
+    assert _instructions() is None
+    monkeypatch.setenv("FREECAD_TOOL_GROUPS", "export, BIM")
+    assert "bim_create_layout" in (_instructions() or "")

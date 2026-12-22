@@ -190,6 +190,7 @@ This document analyzes existing FreeCAD Robust MCP server implementations to ide
 rpc_request_queue = queue.Queue()
 rpc_response_queue = queue.Queue()
 
+
 def process_gui_tasks():
     """Execute queued operations on main GUI thread."""
     while not rpc_request_queue.empty():

@@ -153,6 +153,7 @@ The workbench uses a queue-based system for thread-safe GUI operations:
 # Operations queued from network thread
 request_queue.put(operation)
 
+
 # Executed on main GUI thread via QTimer
 def process_queue():
     while not request_queue.empty():
@@ -213,14 +214,14 @@ _result_ = {{"name": obj.Name, "volume": obj.Shape.Volume}}
 Tools check `FreeCAD.GuiUp` to handle headless mode:
 
 ```python
-code = f'''
+code = f"""
 if not FreeCAD.GuiUp:
     _result_ = {{"success": False, "error": "GUI not available"}}
 else:
     # GUI-only operations
     obj.ViewObject.Visibility = True
     _result_ = {{"success": True}}
-'''
+"""
 ```
 
 ---

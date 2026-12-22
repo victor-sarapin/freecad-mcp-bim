@@ -283,6 +283,7 @@ running FreeCAD version, open **View > Panels > Python console** and run:
 
 ```python
 import os
+
 print(os.path.join(App.getUserAppDataDir(), "Mod"))
 ```
 

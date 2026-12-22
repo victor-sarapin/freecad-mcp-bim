@@ -50,11 +50,11 @@ Inspect state before retrying a mutating operation.
 **Example:**
 
 ```python
-await execute_python('''
+await execute_python("""
 import Part
 box = Part.makeBox(10, 20, 30)
 _result_ = {"volume": box.Volume}
-''')
+""")
 ```
 
 ### get_freecad_version
@@ -584,8 +584,14 @@ use `add_sketch_ellipse`.
 
 ```python
 add_sketch_arc_ellipse(
-    sketch_name="Sketch", center_x=3, center_y=4, major_angle=90,
-    major_radius=20, minor_radius=10, start_angle=0, end_angle=90
+    sketch_name="Sketch",
+    center_x=3,
+    center_y=4,
+    major_angle=90,
+    major_radius=20,
+    minor_radius=10,
+    start_angle=0,
+    end_angle=90,
 )
 ```
 
@@ -1206,10 +1212,7 @@ All tools return dictionaries with consistent error handling:
 **Failure:**
 
 ```python
-{
-    "success": False,
-    "error": "Object not found: MissingBox"
-}
+{"success": False, "error": "Object not found: MissingBox"}
 ```
 
 For tools that raise exceptions, wrap calls in try/except or check the returned error field.

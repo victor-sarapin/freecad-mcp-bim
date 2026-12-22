@@ -14,6 +14,50 @@ Prompt Categories:
 from typing import Any
 
 
+BIM_GUIDE = """# Building Design (BIM) Guidance
+
+Work step by step in the open document. Change what exists; never rebuild the
+building or write a script to make a small change.
+
+## Conventions
+- Millimetres and degrees. "3.2 m" also works. Areas are in square metres.
+- Plan points are [x, y]. +Y is north, +X is east. With a grid, "B2" is a point.
+- Tools return ids such as "Wall003". Use ids, not names, in later calls.
+- Doors and windows are measured from the start of their wall.
+
+## Workflow
+1. Existing document: `bim_get_structure()`, then `bim_get_plan_view(level)`.
+   New one: `create_document`, then `bim_create_project` with its levels.
+2. New floor plan: `bim_create_layout` with rooms, doors and windows in one call.
+   Add single walls with `bim_create_walls`.
+3. Change it: `bim_update_room` moves one side of a room, `bim_update_wall`,
+   `bim_move_walls`, `bim_update_opening`. Neighbours follow.
+4. `bim_create_slab`, `bim_create_stairs` (cut a hole in the slab above),
+   `bim_copy(from_level, to_level)` for the next storey, `bim_create_roof`.
+5. After larger changes: `bim_check_layout`, and look at `bim_get_plan_view` or
+   `get_screenshot_image`.
+6. IFC data: `bim_set_properties`, `bim_set_material`, `bim_set_ifc_class`.
+7. `bim_export_ifc` when the user wants a file. Report `missing` and
+   `schema_errors` if there are any.
+
+## Rules
+- The user also works in FreeCAD. Read an element again before changing it if
+  the user may have edited it, and pass its `revision` as `expected_revision`.
+- "This wall" means the selection: `bim_get_selection`.
+- Every change is one undo step: `undo()`. Use `bim_apply_changes` for changes
+  that belong together, and `dry_run=true` to see the effect first.
+- On an error nothing was changed. Read the message; it says what fits.
+- Read `changes` and `warnings` in each result and tell the user what matters.
+- Do not use primitives (`create_box`) or PartDesign for building elements.
+
+## Limits
+- IFC files can be exported but not opened for editing: FreeCAD 26.3 cannot
+  import them with its IfcOpenShell version. FreeCAD's native IFC mode does not
+  work either.
+- Walls are straight and stairs are single straight flights.
+- Gable walls end at the storey height; the triangle under the roof stays open."""
+
+
 def register_prompts(mcp: Any, get_bridge: Any) -> None:  # noqa: ARG001
     """Register FreeCAD prompts with the Robust MCP Server.
 
@@ -365,48 +409,7 @@ If boolean fails:
 - **Export fails**: Object has invalid shape
 - **Missing objects**: Object not visible or wrong document
 - **Wrong file**: Path error or permission issue""",
-            "bim": """# Building Design (BIM) Guidance
-
-Work step by step in the open document. Change what exists; never rebuild the
-building or write a script to make a small change.
-
-## Conventions
-- Millimetres and degrees. "3.2 m" also works. Areas are in square metres.
-- Plan points are [x, y]. +Y is north, +X is east. With a grid, "B2" is a point.
-- Tools return ids such as "Wall003". Use ids, not names, in later calls.
-- Doors and windows are measured from the start of their wall.
-
-## Workflow
-1. Existing document: `bim_get_structure()`, then `bim_get_plan_view(level)`.
-   New one: `create_document`, then `bim_create_project` with its levels.
-2. New floor plan: `bim_create_layout` with rooms, doors and windows in one call.
-   Add single walls with `bim_create_walls`.
-3. Change it: `bim_update_room` moves one side of a room, `bim_update_wall`,
-   `bim_move_walls`, `bim_update_opening`. Neighbours follow.
-4. `bim_create_slab`, `bim_create_stairs` (cut a hole in the slab above),
-   `bim_copy(from_level, to_level)` for the next storey, `bim_create_roof`.
-5. After larger changes: `bim_check_layout`, and look at `bim_get_plan_view` or
-   `get_screenshot_image`.
-6. IFC data: `bim_set_properties`, `bim_set_material`, `bim_set_ifc_class`.
-7. `bim_export_ifc` when the user wants a file. Report `missing` and
-   `schema_errors` if there are any.
-
-## Rules
-- The user also works in FreeCAD. Read an element again before changing it if
-  the user may have edited it, and pass its `revision` as `expected_revision`.
-- "This wall" means the selection: `bim_get_selection`.
-- Every change is one undo step: `undo()`. Use `bim_apply_changes` for changes
-  that belong together, and `dry_run=true` to see the effect first.
-- On an error nothing was changed. Read the message; it says what fits.
-- Read `changes` and `warnings` in each result and tell the user what matters.
-- Do not use primitives (`create_box`) or PartDesign for building elements.
-
-## Limits
-- IFC files can be exported but not opened for editing: FreeCAD 26.3 cannot
-  import them with its IfcOpenShell version. FreeCAD's native IFC mode does not
-  work either.
-- Walls are straight and stairs are single straight flights.
-- Gable walls end at the storey height; the triangle under the roof stays open.""",
+            "bim": BIM_GUIDE,
             "cam": """# CAM (Toolpath / G-code) Guidance
 
 ## Workflow

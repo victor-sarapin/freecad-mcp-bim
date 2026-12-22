@@ -584,6 +584,7 @@ tests/
 import pytest
 from myproject import calculate_total
 
+
 class TestCalculateTotal:
     """Tests for the calculate_total function."""
 
@@ -591,10 +592,13 @@ class TestCalculateTotal:
         """Empty item list should return zero total."""
         assert calculate_total([]) == Decimal("0")
 
-    @pytest.mark.parametrize("tax_rate,expected", [
-        (0.0, Decimal("100")),
-        (0.1, Decimal("110")),
-    ])
+    @pytest.mark.parametrize(
+        "tax_rate,expected",
+        [
+            (0.0, Decimal("100")),
+            (0.1, Decimal("110")),
+        ],
+    )
     def test_tax_calculation(self, sample_items, tax_rate, expected):
         """Tax should be correctly applied to total."""
         result = calculate_total(sample_items, tax_rate=tax_rate)
@@ -949,6 +953,7 @@ When executed, just strips the 4-space indent, producing valid Python:
 ```python
 # Python code goes here - indented with 4 spaces
 import sys
+
 if project_path not in sys.path:
     sys.path.insert(0, project_path)
 ```
@@ -1077,12 +1082,15 @@ from freecad_mcp_bridge.qt_compat import load_qt_core
 
 QtCore = load_qt_core()
 
+
 def _auto_start_bridge() -> None:
     """Auto-start bridge after GUI is fully ready."""
     # ... auto-start logic here ...
 
+
 # Schedule auto-start after GUI initializes (3 second delay)
 from preferences import get_auto_start
+
 if get_auto_start():
     QtCore.QTimer.singleShot(3000, _auto_start_bridge)
 ```
@@ -1097,6 +1105,7 @@ if get_auto_start():
 if FreeCAD.GuiUp:
     # GUI is available - can use FreeCADGui, ViewObjects, screenshots
     import FreeCADGui
+
     view = FreeCADGui.ActiveDocument.ActiveView
 else:
     # Headless mode - no GUI features available
@@ -1143,6 +1152,7 @@ QtCore.QTimer.singleShot(3000, _auto_start_bridge)
 ```python
 # CORRECT - poll for GuiUp to be True, then start
 from freecad_mcp_bridge.bridge_utils import GuiWaiter
+
 _gui_waiter = GuiWaiter(callback=_start_bridge, log_prefix="Startup Bridge")
 _gui_waiter.start()
 ```
@@ -1237,6 +1247,7 @@ just testing::integration-gui-release
 # WRONG - PySide is available even in headless mode!
 try:
     from PySide6 import QtCore
+
     # This will be True even in headless mode
     is_gui_mode = True
 except ImportError:
@@ -2108,7 +2119,7 @@ To debug issues with a macro running in FreeCAD:
 console_output = await get_console_output(lines=50)
 
 # Or execute Python to check state
-result = await execute_python('''
+result = await execute_python("""
 doc = FreeCAD.ActiveDocument
 if doc:
     _result_ = {
@@ -2118,7 +2129,7 @@ if doc:
     }
 else:
     _result_ = {"error": "No active document"}
-''')
+""")
 ```
 
 ### Example: Creating a Simple Part

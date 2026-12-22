@@ -182,10 +182,10 @@ async def my_new_tool(
         Dictionary with result information.
     """
     bridge = await get_bridge()
-    code = f'''
+    code = f"""
 # FreeCAD Python code here
 _result_ = {{"success": True}}
-'''
+"""
     result = await bridge.execute_python(code)
     return result.result or {"success": False}
 ```

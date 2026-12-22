@@ -116,6 +116,9 @@ view tools (with undo) are always included. For building design use:
 FREECAD_TOOL_GROUPS=bim
 ```
 
+Naming `bim` also makes the server send its building design guidance as MCP
+instructions, which clients such as OpenCode pass on to the model.
+
 ## Arbitrary Code Tools
 
 The `FREECAD_ALLOW_UNSAFE_CODE` setting defaults to `false`. The server does not

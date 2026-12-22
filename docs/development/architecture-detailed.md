@@ -303,6 +303,7 @@ from mcp.server.mcpserver import MCPServer
 
 bridge = None
 
+
 @asynccontextmanager
 async def lifespan(_server: MCPServer[Any]) -> AsyncIterator[None]:
     """Connect the configured FreeCAD bridge for the server lifetime."""
@@ -313,6 +314,7 @@ async def lifespan(_server: MCPServer[Any]) -> AsyncIterator[None]:
         yield
     finally:
         await bridge.disconnect()
+
 
 mcp = MCPServer(
     name="freecad-mcp",
@@ -334,9 +336,11 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
+
 @dataclass
 class ExecutionResult:
     """Result of Python code execution."""
+
     success: bool
     result: Any
     stdout: str
@@ -345,23 +349,28 @@ class ExecutionResult:
     error_type: str | None = None
     error_traceback: str | None = None
 
+
 @dataclass
 class DocumentInfo:
     """Information about a FreeCAD document."""
+
     name: str
     path: str | None
     objects: list[str]
     is_modified: bool
 
+
 @dataclass
 class ObjectInfo:
     """Information about a FreeCAD object."""
+
     name: str
     label: str
     type_id: str
     properties: dict[str, Any]
     shape_info: dict[str, Any] | None
     children: list[str]
+
 
 class FreecadBridge(ABC):
     """Abstract base class for FreeCAD bridges."""
@@ -383,9 +392,7 @@ class FreecadBridge(ABC):
 
     @abstractmethod
     async def execute_python(
-        self,
-        code: str,
-        timeout_ms: int | None = None
+        self, code: str, timeout_ms: int | None = None
     ) -> ExecutionResult:
         """Execute Python code in FreeCAD context."""
         pass
@@ -401,19 +408,12 @@ class FreecadBridge(ABC):
         pass
 
     @abstractmethod
-    async def get_object(
-        self,
-        doc_name: str,
-        obj_name: str
-    ) -> ObjectInfo:
+    async def get_object(self, doc_name: str, obj_name: str) -> ObjectInfo:
         """Get detailed object information."""
         pass
 
     @abstractmethod
-    async def get_console_output(
-        self,
-        lines: int = 100
-    ) -> list[str]:
+    async def get_console_output(self, lines: int = 100) -> list[str]:
         """Get recent console output."""
         pass
 
@@ -448,6 +448,7 @@ from freecad_mcp.bridge.base import (
     ObjectInfo,
 )
 
+
 class EmbeddedBridge(FreecadBridge):
     """Bridge that runs FreeCAD embedded in the MCP server process."""
 
@@ -463,19 +464,16 @@ class EmbeddedBridge(FreecadBridge):
 
         # Run import in thread pool to avoid blocking
         loop = asyncio.get_event_loop()
-        self._fc_module = await loop.run_in_executor(
-            None, self._import_freecad
-        )
+        self._fc_module = await loop.run_in_executor(None, self._import_freecad)
 
     def _import_freecad(self):
         """Import FreeCAD module."""
         import FreeCAD
+
         return FreeCAD
 
     async def execute_python(
-        self,
-        code: str,
-        timeout_ms: int | None = None
+        self, code: str, timeout_ms: int | None = None
     ) -> ExecutionResult:
         """Execute Python code in FreeCAD context."""
         import time
@@ -495,6 +493,7 @@ class EmbeddedBridge(FreecadBridge):
         # Add GUI module if available
         if await self.is_gui_available():
             import FreeCADGui
+
             exec_globals["FreeCADGui"] = FreeCADGui
             exec_globals["Gui"] = FreeCADGui
 
@@ -504,10 +503,9 @@ class EmbeddedBridge(FreecadBridge):
                 loop = asyncio.get_event_loop()
                 result = await asyncio.wait_for(
                     loop.run_in_executor(
-                        None,
-                        lambda: exec(compile(code, "<mcp>", "exec"), exec_globals)
+                        None, lambda: exec(compile(code, "<mcp>", "exec"), exec_globals)
                     ),
-                    timeout=effective_timeout_ms / 1000
+                    timeout=effective_timeout_ms / 1000,
                 )
 
             elapsed = (time.perf_counter() - start) * 1000
@@ -528,12 +526,11 @@ class EmbeddedBridge(FreecadBridge):
                 stderr=stderr_capture.getvalue(),
                 execution_time_ms=effective_timeout_ms,
                 error_type="TimeoutError",
-                error_traceback=(
-                    f"Execution timed out after {effective_timeout_ms}ms"
-                ),
+                error_traceback=(f"Execution timed out after {effective_timeout_ms}ms"),
             )
         except Exception as e:
             import traceback
+
             elapsed = (time.perf_counter() - start) * 1000
 
             return ExecutionResult(
@@ -565,6 +562,7 @@ from freecad_mcp.bridge.base import (
     ObjectInfo,
 )
 from freecad_mcp.bridge.protocol import MCPWireProtocol
+
 
 class SocketBridge(FreecadBridge):
     """Bridge that communicates with FreeCAD over sockets."""
@@ -617,9 +615,7 @@ class SocketBridge(FreecadBridge):
                 break
 
     async def _send_request(
-        self,
-        method: str,
-        params: dict[str, Any]
+        self, method: str, params: dict[str, Any]
     ) -> dict[str, Any]:
         """Send a request and wait for response."""
         self._request_id += 1
@@ -646,16 +642,17 @@ class SocketBridge(FreecadBridge):
             del self._pending[request_id]
 
     async def execute_python(
-        self,
-        code: str,
-        timeout_ms: int | None = None
+        self, code: str, timeout_ms: int | None = None
     ) -> ExecutionResult:
         """Execute Python code in FreeCAD context."""
         effective_timeout_ms = timeout_ms or self._execution_timeout_ms
-        response = await self._send_request("execute", {
-            "code": code,
-            "timeout_ms": effective_timeout_ms,
-        })
+        response = await self._send_request(
+            "execute",
+            {
+                "code": code,
+                "timeout_ms": effective_timeout_ms,
+            },
+        )
 
         if "error" in response:
             return ExecutionResult(
@@ -693,6 +690,7 @@ from contextlib import redirect_stdout, redirect_stderr
 import FreeCAD
 import FreeCADGui
 
+
 class FreecadMCPPlugin:
     """Plugin that runs inside FreeCAD to handle MCP bridge requests."""
 
@@ -728,9 +726,7 @@ class FreecadMCPPlugin:
         )
 
     async def _handle_client(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         """Handle a connected client."""
         try:
@@ -768,20 +764,21 @@ class FreecadMCPPlugin:
             else:
                 return {
                     "id": request_id,
-                    "error": {"message": f"Unknown method: {method}"}
+                    "error": {"message": f"Unknown method: {method}"},
                 }
 
             return {"id": request_id, "result": result}
 
         except Exception as e:
             import traceback
+
             return {
                 "id": request_id,
                 "error": {
                     "type": type(e).__name__,
                     "message": str(e),
                     "traceback": traceback.format_exc(),
-                }
+                },
             }
 
     async def _execute_python(self, params: dict) -> dict:
@@ -821,6 +818,7 @@ class FreecadMCPPlugin:
 
             except Exception as e:
                 import traceback
+
                 result_holder["success"] = False
                 result_holder["error_type"] = type(e).__name__
                 result_holder["error_message"] = str(e)
@@ -922,13 +920,13 @@ async def execute_macro(
         Execution result with stdout/stderr and any errors
     """
     # Build code that loads and runs the macro
-    code = f'''
+    code = f"""
 import FreeCAD
 macro_path = FreeCAD.getUserMacroDir(True) + "/{macro_name}.FCMacro"
 with open(macro_path) as f:
     macro_code = f.read()
 exec(macro_code)
-'''
+"""
     return await bridge.execute_python(code)
 ```
 
@@ -973,7 +971,7 @@ async def open_document(path: str) -> dict:
     Returns:
         Document information
     """
-    code = f'''
+    code = f"""
 doc = FreeCAD.openDocument({repr(path)})
 _result_ = {{
     "name": doc.Name,
@@ -981,7 +979,7 @@ _result_ = {{
     "path": doc.FileName,
     "objects": [obj.Name for obj in doc.Objects],
 }}
-'''
+"""
     return await bridge.execute_python(code)
 ```
 
@@ -1002,14 +1000,14 @@ async def save_document(
     Returns:
         Save status and path
     """
-    code = f'''
+    code = f"""
 doc = FreeCAD.getDocument({repr(doc_name)}) if {repr(doc_name)} else FreeCAD.ActiveDocument
 if {repr(path)}:
     doc.saveAs({repr(path)})
 else:
     doc.save()
 _result_ = {{"saved": True, "path": doc.FileName}}
-'''
+"""
     return await bridge.execute_python(code)
 ```
 
@@ -1037,7 +1035,7 @@ async def create_primitive(
         Created object information
     """
     params = parameters or {}
-    code = f'''
+    code = f"""
 import Part
 doc = FreeCAD.getDocument({repr(doc_name)}) if {repr(doc_name)} else FreeCAD.ActiveDocument
 obj = doc.addObject("Part::{primitive_type}", {repr(name) if name else repr(primitive_type)})
@@ -1050,7 +1048,7 @@ _result_ = {{
     "type": obj.TypeId,
     "properties": {{p: getattr(obj, p) for p in obj.PropertiesList[:20]}},
 }}
-'''
+"""
     return await bridge.execute_python(code)
 ```
 
@@ -1078,7 +1076,7 @@ async def create_sketch(
         "XZ": "FreeCAD.Vector(0, 1, 0)",
         "YZ": "FreeCAD.Vector(1, 0, 0)",
     }
-    code = f'''
+    code = f"""
 doc = FreeCAD.getDocument({repr(doc_name)}) if {repr(doc_name)} else FreeCAD.ActiveDocument
 sketch = doc.addObject("Sketcher::SketchObject", {repr(name) or '"Sketch"'})
 sketch.MapMode = "Deactivated"
@@ -1088,7 +1086,7 @@ sketch.Placement = FreeCAD.Placement(
 )
 doc.recompute()
 _result_ = {{"name": sketch.Name, "geometry_count": sketch.GeometryCount}}
-'''
+"""
     return await bridge.execute_python(code)
 ```
 
@@ -1298,15 +1296,18 @@ async def list_documents() -> str:
     docs = await bridge.get_documents()
     return json.dumps([d.__dict__ for d in docs], indent=2)
 
+
 @mcp.resource("freecad://documents/{doc_name}")
 async def get_document(doc_name: str) -> str:
     """Get detailed document information."""
     pass
 
+
 @mcp.resource("freecad://documents/{doc_name}/objects")
 async def list_objects(doc_name: str) -> str:
     """List all objects in a document with hierarchy."""
     pass
+
 
 @mcp.resource("freecad://documents/{doc_name}/objects/{obj_name}")
 async def get_object_details(doc_name: str, obj_name: str) -> str:
@@ -1322,6 +1323,7 @@ async def get_console_history() -> str:
     """Get Python console command history."""
     pass
 
+
 @mcp.resource("freecad://console/output")
 async def get_console_output() -> str:
     """Get recent console output (stdout/stderr)."""
@@ -1336,15 +1338,18 @@ async def get_version() -> str:
     """Get FreeCAD version and build information."""
     pass
 
+
 @mcp.resource("freecad://workbenches")
 async def list_workbenches() -> str:
     """List installed workbenches with status."""
     pass
 
+
 @mcp.resource("freecad://macros")
 async def list_macros() -> str:
     """List installed macros."""
     pass
+
 
 @mcp.resource("freecad://preferences/{path}")
 async def get_preference(path: str) -> str:
@@ -1439,14 +1444,21 @@ class CodeSandbox:
     """Sandbox for restricting Python code execution."""
 
     FORBIDDEN_MODULES = {
-        "subprocess", "os.system", "pty", "socket",  # System access
-        "pickle", "marshal",  # Serialization attacks
+        "subprocess",
+        "os.system",
+        "pty",
+        "socket",  # System access
+        "pickle",
+        "marshal",  # Serialization attacks
         "__import__",  # Dynamic imports
     }
 
     FORBIDDEN_BUILTINS = {
-        "exec", "eval", "compile",  # Meta-execution
-        "open", "__import__",  # File/module access
+        "exec",
+        "eval",
+        "compile",  # Meta-execution
+        "open",
+        "__import__",  # File/module access
     }
 
     def validate_code(self, code: str) -> list[str]:
@@ -1492,6 +1504,7 @@ auth = ResourceServer(
     issuer="https://auth.example.com",
     audience="freecad-mcp",
 )
+
 
 @mcp.middleware
 async def auth_middleware(request, call_next):
@@ -1563,26 +1576,37 @@ connection and credential requirements.
 ```python
 class MCPError(Exception):
     """Base MCP error."""
+
     pass
+
 
 class ConnectionError(MCPError):
     """Failed to connect to FreeCAD."""
+
     pass
+
 
 class ExecutionError(MCPError):
     """Python code execution failed."""
+
     pass
+
 
 class TimeoutError(MCPError):
     """Execution timed out."""
+
     pass
+
 
 class ValidationError(MCPError):
     """Input validation failed."""
+
     pass
+
 
 class ResourceNotFoundError(MCPError):
     """Requested resource does not exist."""
+
     pass
 ```
 
@@ -1632,6 +1656,7 @@ class ToolPlugin(Protocol):
     def tools(self) -> list[Callable]: ...
 
     async def initialize(self, bridge: FreecadBridge) -> None: ...
+
 
 # Register custom plugins
 mcp.register_plugin(MyCustomToolPlugin())

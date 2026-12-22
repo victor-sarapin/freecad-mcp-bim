@@ -207,8 +207,25 @@ async def lifespan(_server: MCPServer[Any]) -> AsyncIterator[None]:
 
 
 # Create the Robust MCP Server instance with lifespan
+
+
+def _instructions() -> str | None:
+    """Tell the client how to design buildings when it asked for the BIM tools.
+
+    Only an explicit choice counts: with all tools offered, the user may be doing
+    something else, and the guide is still there as a prompt.
+    """
+    groups = {g.strip().lower() for g in get_config().tool_groups.split(",")}
+    if "bim" not in groups:
+        return None
+    from freecad_mcp.prompts.freecad import BIM_GUIDE
+
+    return BIM_GUIDE
+
+
 mcp = MCPServer(
     name="freecad-mcp",
+    instructions=_instructions(),
     title="FreeCAD Robust MCP Server",
     description="Connect AI assistants to FreeCAD through a robust bridge.",
     version=get_package_version(),
