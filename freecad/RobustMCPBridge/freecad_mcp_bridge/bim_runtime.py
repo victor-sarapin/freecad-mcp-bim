@@ -4211,11 +4211,8 @@ def _bill_write(
         if kind == "title":
             text(f"A{n}", f"Bill of materials{f' ({currency})' if currency else ''}")
         elif kind == "help":
-            text(
-                f"A{n}",
-                "Type prices in the yellow cells. Price per: m2, m3, m or pc. "
-                "Update the sheet after changing the building",
-            )
+            text(f"A{n}", "Type prices in yellow cells")
+            text(f"B{n}", "Price per: m2, m3, m or pc")
         elif kind == "header":
             for column, name in zip("ABCDEFGHIJ", _BILL_HEADER, strict=True):
                 text(f"{column}{n}", name)
@@ -4229,6 +4226,7 @@ def _bill_write(
             sheet.setStyle(line, "italic")
         if kind in ("header", "block"):
             sheet.setBackground(line, (0.85, 0.89, 0.94))
+            sheet.setForeground(line, (0.0, 0.0, 0.0))  # readable in a dark theme
         if kind == "item":
             house = row["block"] == ""
             parts = [
@@ -4264,6 +4262,7 @@ def _bill_write(
                 if note:
                     sheet.set(f"J{n}", note)
                 sheet.setBackground(f"G{n}:H{n}", (1.0, 0.97, 0.75))
+                sheet.setForeground(f"G{n}:H{n}", (0.0, 0.0, 0.0))
             else:
                 source = at[f"|{row['section']}|{row['a']}|{row['b']}"]
                 sheet.set(f"G{n}", f"=G{source}")
@@ -4288,7 +4287,7 @@ def _bill_write(
             sheet.set(f"I{n}", f"=sum({'; '.join(f'I{i}' for i in sums)})")
         elif kind == "share":
             sheet.set(f"I{n}", f"=I{at[row['block'] + '|total']}")
-    widths = (220, 200, 60, 80, 80, 80, 80, 90, 100, 200)
+    widths = (260, 200, 60, 80, 90, 80, 80, 90, 100, 200)
     for column, width in zip("ABCDEFGHIJ", widths, strict=True):
         sheet.setColumnWidth(column, width)
 
