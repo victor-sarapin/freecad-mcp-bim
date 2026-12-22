@@ -13,7 +13,6 @@ Prompt Categories:
 
 from typing import Any
 
-
 BIM_GUIDE = """# Building Design (BIM) Guidance
 
 Work step by step in the open document. Change what exists; never rebuild the
