@@ -221,8 +221,12 @@ def register_all_components() -> None:
     # Register tools
     from freecad_mcp.tools import register_all_tools
 
+    config = get_config()
     register_all_tools(
-        mcp, get_bridge, allow_unsafe_code=get_config().allow_unsafe_code
+        mcp,
+        get_bridge,
+        allow_unsafe_code=config.allow_unsafe_code,
+        groups=config.tool_groups,
     )
 
     # Register resources

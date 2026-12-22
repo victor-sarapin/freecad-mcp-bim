@@ -72,6 +72,7 @@ class EmbeddedBridge(FreecadBridge):
         )
         self._fc_module: Any = None
         self._cam_runtime: Any = None
+        self._bim_runtime: Any = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="freecad")
         self._connected = False
 
@@ -190,52 +191,65 @@ class EmbeddedBridge(FreecadBridge):
         return result
 
     def _cam_dispatch(self, version: int, operation: str, args: dict[str, Any]) -> Any:
-        """Load CAM without running the workbench's bridge auto-start code."""
+        """Run a CAM operation of the installed workbench."""
         if self._cam_runtime is None:
-            namespace = importlib.machinery.PathFinder.find_spec("freecad", sys.path)
-            workbench = (
-                importlib.machinery.PathFinder.find_spec(
-                    "RobustMCPBridge", namespace.submodule_search_locations
-                )
-                if namespace and namespace.submodule_search_locations
-                else None
-            )
-            path = None
-            if workbench and workbench.origin:
-                path = (
-                    Path(workbench.origin).parent / "freecad_mcp_bridge/cam_runtime.py"
-                )
-            if path is None or not path.is_file():
-                path = self._find_profile_cam_runtime()
-            if path is not None:
-                spec = importlib.util.spec_from_file_location(
-                    "_embedded_cam_runtime", path
-                )
-                if spec and spec.loader and path.is_file():
-                    runtime = importlib.util.module_from_spec(spec)
-                    # The standalone runtime has no package for relative imports.
-                    runtime.__dict__["_embedded_private_scratch_directory"] = (
-                        private_scratch_directory
-                    )
-                    spec.loader.exec_module(runtime)
-                    self._cam_runtime = runtime
-        if self._cam_runtime is None:
-            raise RuntimeError(
-                "CAM requires an updated Robust MCP Bridge; install the latest "
-                "workbench in FreeCAD and restart FreeCAD"
-            )
+            self._cam_runtime = self._load_runtime("cam")
         return self._cam_runtime.dispatch(version, operation, args)
 
+    def _bim_dispatch(self, version: int, operation: str, args: dict[str, Any]) -> Any:
+        """Run a BIM operation of the installed workbench."""
+        if self._bim_runtime is None:
+            self._bim_runtime = self._load_runtime("bim")
+        return self._bim_runtime.dispatch(version, operation, args)
+
+    def _load_runtime(self, name: str) -> Any:
+        """Load a runtime without running the workbench's bridge auto-start code."""
+        namespace = importlib.machinery.PathFinder.find_spec("freecad", sys.path)
+        workbench = (
+            importlib.machinery.PathFinder.find_spec(
+                "RobustMCPBridge", namespace.submodule_search_locations
+            )
+            if namespace and namespace.submodule_search_locations
+            else None
+        )
+        path = None
+        if workbench and workbench.origin:
+            path = (
+                Path(workbench.origin).parent / f"freecad_mcp_bridge/{name}_runtime.py"
+            )
+        if path is None or not path.is_file():
+            path = self._find_profile_runtime(name)
+        if path is not None:
+            spec = importlib.util.spec_from_file_location(
+                f"_embedded_{name}_runtime", path
+            )
+            if spec and spec.loader and path.is_file():
+                runtime = importlib.util.module_from_spec(spec)
+                # The standalone runtime has no package for relative imports.
+                runtime.__dict__["_embedded_private_scratch_directory"] = (
+                    private_scratch_directory
+                )
+                spec.loader.exec_module(runtime)
+                return runtime
+        raise RuntimeError(
+            f"{name.upper()} requires an updated Robust MCP Bridge; install the "
+            "latest workbench in FreeCAD and restart FreeCAD"
+        )
+
     def _find_profile_cam_runtime(self) -> Path | None:
-        """Find the installed runtime in the active FreeCAD profile's Mod folder."""
+        """Find the installed CAM runtime in the active FreeCAD profile."""
+        return self._find_profile_runtime("cam")
+
+    def _find_profile_runtime(self, name: str) -> Path | None:
+        """Find an installed runtime in the active FreeCAD profile's Mod folder."""
         get_user_dir = getattr(self._fc_module, "getUserAppDataDir", None)
         if not callable(get_user_dir):
             return None
         mod = Path(get_user_dir()) / "Mod"
         patterns = (
-            "*/freecad/RobustMCPBridge/freecad_mcp_bridge/cam_runtime.py",
-            "freecad/RobustMCPBridge/freecad_mcp_bridge/cam_runtime.py",
-            "RobustMCPBridge/freecad_mcp_bridge/cam_runtime.py",
+            f"*/freecad/RobustMCPBridge/freecad_mcp_bridge/{name}_runtime.py",
+            f"freecad/RobustMCPBridge/freecad_mcp_bridge/{name}_runtime.py",
+            f"RobustMCPBridge/freecad_mcp_bridge/{name}_runtime.py",
         )
         candidates = {
             path.resolve()
@@ -262,6 +276,7 @@ class EmbeddedBridge(FreecadBridge):
             "App": self._fc_module,
             "__builtins__": __builtins__,
             "_robust_mcp_cam_dispatch": self._cam_dispatch,
+            "_robust_mcp_bim_dispatch": self._bim_dispatch,
         }
 
         # Try to add GUI module if available

@@ -187,6 +187,10 @@ convention = "google"
     "SIM117", # Allow nested with statements
     "B017",   # Allow blind exception catch in tests
 ]
+# Each BIM operation reads its own arguments in one place
+"freecad/RobustMCPBridge/freecad_mcp_bridge/bim_runtime.py" = [
+    "PLR0912", # Allow many branches - one per optional argument
+]
 # FreeCAD macros have relaxed rules - they are standalone GUI scripts
 # But still require essential docstrings (module, class, public function)
 "**/*.FCMacro" = [

@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import itertools
 import json
 import math
 import re
@@ -355,7 +356,7 @@ def _segments_cross(a: Any, b: Any, c: Any, d: Any) -> bool:
     return side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
 
 
-def _wire(doc: Any, points: list[Any], z: float, label: str) -> Any:
+def _wire(points: list[Any], z: float, label: str) -> Any:
     import Draft
 
     wire = Draft.make_wire([V(p.x, p.y, z) for p in points], closed=True, face=True)
@@ -647,9 +648,7 @@ def create_walls(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
             points.append(points[0])
         else:
             points = [_point(doc, p, f"path[{i}]") for i, p in enumerate(args["path"])]
-        segments = [
-            {"start": a, "end": b} for a, b in zip(points, points[1:], strict=False)
-        ]
+        segments = [{"start": a, "end": b} for a, b in itertools.pairwise(points)]
     existing = _level_axes(level)
     created = []
     for item in segments:
@@ -1258,7 +1257,7 @@ def _count_label(doc: Any, ifc: str, word: str, args: dict[str, Any]) -> str:
     return str(args.get("name") or f"{word} {count:02d}")
 
 
-def _slab_base(doc: Any, points: list[Any], holes: list[list[Any]], z: float) -> Any:
+def _slab_base(points: list[Any], holes: list[list[Any]], z: float) -> Any:
     outer = _face(points, z)
     for hole in holes:
         inner = _face(hole, z)
@@ -1270,11 +1269,10 @@ def _slab_base(doc: Any, points: list[Any], holes: list[list[Any]], z: float) ->
     return outer.Faces[0]
 
 
-def _slab_shape(doc: Any, slab: Any) -> None:
+def _slab_shape(slab: Any) -> None:
     """Write a slab's base face from its stored outline."""
     data = json.loads(slab.McpOutline)
     slab.Base.Shape = _slab_base(
-        doc,
         [V(*p) for p in data["outline"]],
         [[V(*p) for p in hole] for hole in data["holes"]],
         data["z"],
@@ -1298,7 +1296,7 @@ def _new_slab(
 ) -> Any:
     base = doc.addObject("Part::Feature", "SlabOutline")
     base.Label = f"{label} outline"
-    base.Shape = _slab_base(doc, points, holes, top)
+    base.Shape = _slab_base(points, holes, top)
     _hide(base)
     slab = _structure(base, ifc_type, label, height=thickness)
     slab.Normal = V(0, 0, -1)
@@ -1436,7 +1434,7 @@ def update_structure(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         if "thickness" in args:
             obj.Height = _positive(args["thickness"], "thickness")
         obj.McpOutline = json.dumps(data)
-        _slab_shape(doc, obj)
+        _slab_shape(obj)
     elif kind == "column":
         for key, prop in (
             ("width", "Length"),
@@ -1544,7 +1542,7 @@ def create_roof(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         runs = [run if i in eaves else 0.0 for i in range(4)]
     else:
         raise BimError("kind must be hip, gable, shed or flat")
-    base = _wire(doc, points, bottom, f"{label} outline")
+    base = _wire(points, bottom, f"{label} outline")
     doc.recompute()  # makeRoof reads the outline's shape
     roof = Arch.makeRoof(
         base,
@@ -2000,9 +1998,7 @@ def create_grid(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     ):
         axis = Arch.makeAxis(len(values), 1000, name=name)
         axis.Label = name
-        axis.Distances = [values[0]] + [
-            b - a for a, b in zip(values, values[1:], strict=False)
-        ]
+        axis.Distances = [values[0]] + [b - a for a, b in itertools.pairwise(values)]
         axis.Length = length + 2 * extra
         axis.Placement = placement
         if FreeCAD.GuiUp and axis.ViewObject:
@@ -2029,7 +2025,7 @@ def _layout_segments(rooms: dict[str, list[Any]]) -> list[dict[str, Any]]:
             if not any(p.distanceToPoint(c) < TOL for c in corners):
                 corners.append(p)
     pieces: list[dict[str, Any]] = []
-    for name, points in rooms.items():
+    for points in rooms.values():
         for i, a in enumerate(points):
             b = points[(i + 1) % len(points)]
             line = b - a
@@ -2041,7 +2037,7 @@ def _layout_segments(rooms: dict[str, list[Any]]) -> list[dict[str, Any]]:
                 if TOL < along < length - TOL and (c - a - unit * along).Length < TOL:
                     cuts.append(along)
             cuts.sort()
-            for s, e in zip(cuts, cuts[1:], strict=False):
+            for s, e in itertools.pairwise(cuts):
                 p, q = a + unit * s, a + unit * e
                 match = next(
                     (
@@ -2862,7 +2858,7 @@ def _translate(obj: Any, vector: Any) -> None:
                 p[1] += vector.y
         data["z"] += vector.z
         obj.McpOutline = json.dumps(data)
-        _slab_shape(obj.Document, obj)
+        _slab_shape(obj)
         return
     base = getattr(obj, "Base", None)
     target = base if base is not None and hasattr(base, "Placement") else obj
@@ -3339,13 +3335,32 @@ def _wall_axis_fix(exporter: Any) -> Iterator[None]:
 _GUID_NAMESPACE = uuid.UUID("6f0c5f3e-3c0b-4c39-8f3a-0f5a7c0b1d10")
 
 
-def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
-    """Repair what FreeCAD's exporter leaves out."""
+def _stable_guid(source: str) -> str:
+    """The same IFC GlobalId for the same text."""
     import ifcopenshell.guid
 
+    return str(ifcopenshell.guid.compress(uuid.uuid5(_GUID_NAMESPACE, source).hex))
+
+
+def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
+    """Repair what FreeCAD's exporter leaves out."""
     products = {p.GlobalId: p for p in model.by_type("IfcProduct")}
     uids = {o.Name: (getattr(o, "IfcData", None) or {}).get("IfcUID") for o in expected}
 
+    if model.schema == "IFC2X3":
+        for product in model.by_type("IfcStair") + model.by_type("IfcRoof"):
+            product.ShapeType = product.ShapeType or "NOTDEFINED"
+        # IFC2X3 allows one product per placement; the exporter shares them.
+        used = set()
+        for product in products.values():
+            place = product.ObjectPlacement
+            if place is None:
+                continue
+            if place.id() in used:
+                product.ObjectPlacement = model.create_entity(
+                    "IfcLocalPlacement", place.PlacementRelTo, place.RelativePlacement
+                )
+            used.add(place.id())
     # A plain opening is written twice: once unused, once cutting the wall.
     plain = [o for o in expected if _ifc(o) == "IfcOpeningElement"]
     for obj in plain:
@@ -3367,13 +3382,42 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
                 model.remove(unused)
                 cut.GlobalId = guid
                 break
-    # Openings of doors and windows get a new GlobalId in each export.
-    for opening in model.by_type("IfcOpeningElement"):
-        for filling in opening.HasFillings:
-            source = filling.RelatedBuildingElement.GlobalId
-            opening.GlobalId = ifcopenshell.guid.compress(
-                uuid.uuid5(_GUID_NAMESPACE, source).hex
-            )
+    # Doors and windows are not linked to their openings, and those openings get
+    # a new GlobalId in each export.
+    history = model.by_type("IfcProject")[0].OwnerHistory
+    for obj in expected:
+        filling = products.get(uids[obj.Name])
+        hosts = getattr(obj, "Hosts", None) or []
+        if obj in plain or filling is None or not hosts:
+            continue
+        for host in hosts:
+            wall = products.get(uids.get(host.Name))
+            cuts = [r.RelatedOpeningElement for r in wall.HasOpenings] if wall else []
+            for cut in cuts:
+                if cut.Name != obj.Label or cut.HasFillings:
+                    continue
+                source = f"{wall.GlobalId} {filling.GlobalId}"
+                cut.GlobalId = _stable_guid(f"{source} opening")
+                model.create_entity(
+                    "IfcRelFillsElement",
+                    GlobalId=_stable_guid(f"{source} filling"),
+                    OwnerHistory=history,
+                    RelatingOpeningElement=cut,
+                    RelatedBuildingElement=filling,
+                )
+                break
+    # The project gets a new GlobalId in each export.
+    project = next(
+        (o for o in FreeCAD.ActiveDocument.Objects if _is_container(o) == "project"),
+        None,
+    )
+    if project is not None:
+        data = dict(getattr(project, "IfcData", None) or {})
+        entity = model.by_type("IfcProject")[0]
+        if data.get("IfcUID"):
+            entity.GlobalId = data["IfcUID"]
+        else:
+            project.IfcData = {**data, "IfcUID": entity.GlobalId}
     # Layered materials are not exported.
     materials = {m.Name: m for m in model.by_type("IfcMaterial")}
     sets: dict[str, Any] = {}
@@ -3414,9 +3458,7 @@ def _finish_ifc(model: Any, expected: list[Any], scale: float) -> None:
         )
         model.create_entity(
             "IfcRelAssociatesMaterial",
-            GlobalId=ifcopenshell.guid.compress(
-                uuid.uuid5(_GUID_NAMESPACE, f"{product.GlobalId} material").hex
-            ),
+            GlobalId=_stable_guid(f"{product.GlobalId} material"),
             OwnerHistory=product.OwnerHistory,
             RelatedObjects=[product],
             RelatingMaterial=usage,
@@ -3504,6 +3546,61 @@ def validate_ifc(_doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Arguments of each operation besides doc_name and dry_run. A misspelled argument
+# must not be ignored, and in a batch only this check can notice it.
+_ARGUMENTS = {
+    "capabilities": "",
+    "get_structure": "elements",
+    "get_element": "id",
+    "query": "ifc_class level name_contains where limit offset",
+    "get_selection": "",
+    "get_quantities": "level",
+    "get_areas": "",
+    "check_layout": "level",
+    "get_plan_view": "level ids dpi",
+    "create_project": "name site building levels",
+    "add_level": "name elevation height building",
+    "update_level": "id name elevation height resize_walls",
+    "assign_to_level": "ids level shift",
+    "create_layout": "rooms doors windows level outer_thickness inner_thickness height",
+    "update_room": "id side distance",
+    "create_space": "point outline name number use target_area level height",
+    "update_space": "id name number use target_area height",
+    "create_grid": "x_spacings y_spacings origin name",
+    "create_walls": "walls outline path thickness height align level",
+    "update_wall": "id start end length thickness height align name move_connected expected_revision",
+    "move_walls": "ids vector move_connected",
+    "add_opening": "wall kind offset center width height sill preset name",
+    "update_opening": "id offset center width height sill wall name expected_revision",
+    "create_slab": "outline holes thickness top_offset base_slab level name",
+    "create_column": "points width depth height rotation level name",
+    "create_beam": "start end width height top level name",
+    "update_structure": "id outline holes thickness top_offset start end top point width depth height rotation name expected_revision",
+    "create_roof": "kind outline angle thickness overhang base ridge low_side level name",
+    "create_stairs": "start direction width length height steps railings level name",
+    "move": "ids vector dz",
+    "copy": "ids vector to_level from_level",
+    "delete": "ids with_contents",
+    "set_properties": "ids property_sets",
+    "set_ifc_class": "ids ifc_class predefined_type classification",
+    "set_material": "ids material color layers name",
+    "set_object_properties": "id values expected_revision",
+    "apply_changes": "changes",
+    "export_ifc": "file_path schema levels",
+    "validate_ifc": "file_path",
+}
+
+
+def _check_arguments(operation: str, args: dict[str, Any]) -> None:
+    known = _ARGUMENTS[operation].split()
+    unknown = [k for k in args if k not in known]
+    if unknown:
+        raise BimError(
+            f"{operation} has no argument {', '.join(unknown)}; "
+            f"it accepts {', '.join(known) or 'none'}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # Batches
 # ---------------------------------------------------------------------------
@@ -3552,8 +3649,10 @@ def apply_changes(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
             )
         try:
             arguments = resolve(item.get("args") or {})
+            arguments = {k: v for k, v in arguments.items() if v is not None}
             if str(item.get("operation")).endswith("add_door"):
                 arguments = {**arguments, "kind": "door"}
+            _check_arguments(name, arguments)
             results.append(entry[0](doc, arguments))
             _refresh_spaces(doc)
         except BimError as error:
@@ -3670,6 +3769,9 @@ def dispatch(version: int, operation: str, args: dict[str, Any]) -> Any:
     args = dict(args)
     function, changes = entry
     doc = _document(args, required=operation not in ("capabilities", "validate_ifc"))
+    _check_arguments(
+        operation, {k: v for k, v in args.items() if not (changes and k == "dry_run")}
+    )
     if not changes:
         return function(doc, args)
     return _run_change(doc, operation, function, args)

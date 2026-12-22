@@ -52,6 +52,7 @@ class ServerConfig(BaseSettings):
         http_allowed_hosts: Accepted HTTP Host header values.
         http_allowed_origins: Accepted browser Origin header values.
         log_level: Logging level.
+        tool_groups: Tool groups to offer, such as "bim,view", or "all".
     """
 
     model_config = SettingsConfigDict(
@@ -121,6 +122,9 @@ class ServerConfig(BaseSettings):
 
     # Logging
     log_level: str = "INFO"
+
+    # Tool selection: a comma-separated list, or "all"
+    tool_groups: str = "all"
 
     # Security settings
     enable_sandbox: bool = True
