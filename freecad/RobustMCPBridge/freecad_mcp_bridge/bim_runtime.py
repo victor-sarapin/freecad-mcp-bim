@@ -3051,6 +3051,17 @@ def delete(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
     objects = [_find(doc, n) for n in args.get("ids") or []]
     if not objects:
         raise BimError("Pass the ids of the elements to delete")
+    # A caller that lists a roof together with its outline means the roof: the
+    # outline goes with it below, so it is not a mistake.
+    owned = {
+        o.Name
+        for o in objects
+        if not _is_container(o)
+        and not _kind(o)
+        and o not in _grids(doc)
+        and any(parent in objects for parent in o.InListRecursive)
+    }
+    objects = [o for o in objects if o.Name not in owned]
     levels = {}
     queue: list[Any] = []
     for obj in objects:
@@ -3066,7 +3077,9 @@ def delete(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
                 raise BimError("Delete the levels first, then the building")
             queue += [o for o in inside if _type(o) != "Window"]
         elif not _kind(obj) and obj not in _grids(doc):
-            raise BimError(f"{obj.Name} ({_type(obj)}) is not a building element")
+            owner = next((o for o in obj.InListRecursive if _kind(o)), None)
+            hint = f"; it is part of {owner.Name}, delete that instead" if owner else ""
+            raise BimError(f"{obj.Name} ({_type(obj)}) is not a building element{hint}")
         queue.append(obj)
         level = _level_of(obj)
         if level and level not in objects:

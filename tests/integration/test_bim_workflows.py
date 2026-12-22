@@ -545,3 +545,30 @@ async def test_save_and_reopen(
         assert math.isclose(areas["area_m2"] - area, 5.8, abs_tol=0.01)
     finally:
         await bridge.execute_python(f"FreeCAD.closeDocument({result.result!r})")
+
+
+async def test_delete_accepts_parts_listed_with_their_element(
+    tools: Tools, house: dict[str, Any], run: Run
+) -> None:
+    """Listing a roof's outline or a stair's railing wires is not an error."""
+    level = house["ground"]
+    await _walls(tools, house, outline=HOUSE)
+    before = await run(
+        "_result_ = sorted(o.Name for o in FreeCAD.ActiveDocument.Objects)"
+    )
+    roof = await tools["bim_create_roof"](level=level, kind="gable")
+    await tools["bim_create_stairs"](level=level, start=[1000, 1000])
+    after = await run(
+        "_result_ = sorted(o.Name for o in FreeCAD.ActiveDocument.Objects)"
+    )
+    added = [name for name in after if name not in before]
+    outline = await run(
+        f"_result_ = FreeCAD.ActiveDocument.getObject({roof['roof']['id']!r}).Base.Name"
+    )
+    with pytest.raises(ToolError, match="is part of"):
+        await tools["bim_delete"](ids=[outline])
+    await tools["bim_delete"](ids=added)
+    left = await run(
+        "_result_ = sorted(o.Name for o in FreeCAD.ActiveDocument.Objects)"
+    )
+    assert left == before
