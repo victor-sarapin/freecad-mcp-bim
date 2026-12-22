@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- BIM tools: 48 `bim_` tools design buildings in the open document, export IFC4 or
+  IFC2X3 and add existing IFC files as fixed shapes. They need the workbench with
+  the BIM addition and FreeCAD 26.3.
+- `FREECAD_TOOL_GROUPS` limits which tools the server offers.
+
 ## Version 0.8.1 (2026-12-16)
 
 ### Added

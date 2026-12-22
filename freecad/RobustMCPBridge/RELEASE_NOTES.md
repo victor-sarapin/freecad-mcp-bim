@@ -4,8 +4,8 @@
 
 ### Added
 
-- BIM tools: 40 `bim_` tools design buildings in the open document (levels, walls,
-  doors, windows, rooms, slabs, roofs, stairs, IFC data) and export IFC4 or IFC2X3.
+- BIM tools: 48 `bim_` tools design buildings in the open document (levels, walls,
+  doors, windows, rooms, slabs, roofs, stairs, IFC data), export IFC4 or IFC2X3 and add existing IFC files as fixed shapes.
   They need server and workbench 0.8.1 with the BIM addition.
 - `FREECAD_TOOL_GROUPS` limits which tools the server offers.
 
