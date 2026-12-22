@@ -146,9 +146,7 @@ def _error(result: Any) -> ToolError:
     return ToolError(f"{lines[-1]}\n\n{detail}")
 
 
-def register_bim_tools(
-    mcp: Any, get_bridge: Callable[[], Awaitable[Any]]
-) -> None:
+def register_bim_tools(mcp: Any, get_bridge: Callable[[], Awaitable[Any]]) -> None:
     """Register BIM tools with the Robust MCP Server.
 
     Args:

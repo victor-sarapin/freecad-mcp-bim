@@ -291,6 +291,7 @@ async def test_levels_carry_their_contents(
     await tools["bim_add_opening"](wall=walls[0], center="middle", sill=900)
     copied = await tools["bim_copy"](from_level=house["ground"], to_level="1F")
     assert len(copied["changes"]["created"]) == 5
+    assert {c["height"] for c in copied["copies"]} == {3000}
     await tools["bim_update_level"](id="1F", elevation=3200, name="First")
     lows = await run(
         "sorted({round(o.Shape.BoundBox.ZMin) for o in doc.Objects "
@@ -300,6 +301,28 @@ async def test_levels_carry_their_contents(
     single = await tools["bim_get_element"](id=walls[2])
     await tools["bim_assign_to_level"](ids=[walls[2]], level="First")
     assert single["level"] != (await tools["bim_get_element"](id=walls[2]))["level"]
+
+
+async def test_selection_and_silent_changes(
+    tools: Tools, house: dict[str, Any], bridge: XmlRpcBridge
+) -> None:
+    """The user's selection is readable, and a change without effect says so."""
+    walls = await _walls(tools, house, outline=HOUSE)
+    same = await tools["bim_update_wall"](id=walls[1])
+    assert "Nothing changed" in same["warnings"][-1]
+    if not (await tools["bim_get_capabilities"]())["gui"]:
+        with pytest.raises(ToolError, match="needs the FreeCAD window"):
+            await tools["bim_get_selection"]()
+        return
+    result = await bridge.execute_python(
+        "import FreeCADGui\nFreeCADGui.Selection.clearSelection()\n"
+        f"FreeCADGui.Selection.addSelection({house['doc']!r}, {walls[2]!r}, 'Face1')"
+    )
+    assert result.success, result.error_traceback
+    selected = await tools["bim_get_selection"]()
+    assert [(e["id"], e["picked"]) for e in selected["elements"]] == [
+        (walls[2], ["Face1"])
+    ]
 
 
 async def test_batch_is_all_or_nothing(

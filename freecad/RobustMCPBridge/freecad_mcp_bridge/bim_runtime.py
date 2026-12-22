@@ -2978,6 +2978,14 @@ def copy(doc: Any, args: dict[str, Any]) -> dict[str, Any]:
         if level:
             _assign(new, level)
             levels[level.Name] = level
+            # What was as high as its storey gets the height of the new storey.
+            for name in ("Height", "McpHeight"):
+                if (
+                    old
+                    and name in new.PropertiesList
+                    and abs(float(getattr(new, name)) - _level_height(old)) < TOL
+                ):
+                    setattr(new, name, _level_height(level))
         _translate(new, shift)
         result.append(new)
     for level in levels.values():
@@ -3818,6 +3826,8 @@ def _run_change(
         "deleted": [n for n in before if n not in after],
     }
     result["warnings"] = [*result.get("warnings", []), *warnings]
+    if not any(result["changes"].values()):
+        result["warnings"].append("Nothing changed; check the arguments")
     if dry_run:
         result["dry_run"] = "Nothing was kept"
     return result
