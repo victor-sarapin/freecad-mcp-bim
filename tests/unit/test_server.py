@@ -320,6 +320,27 @@ class TestLifespan:
         embedded.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_socket_startup_waits_for_freecad(self) -> None:
+        """The server stays up when FreeCAD starts later; the bridge reconnects."""
+        import freecad_mcp.server as server_module
+
+        bridge = AsyncMock()
+        bridge.connect.side_effect = ConnectionError("refused")
+        bridge.get_freecad_version.side_effect = ConnectionError("refused")
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(
+                server_module,
+                "credentials_from_config",
+                return_value=("paired", MagicMock()),
+            ),
+            patch("freecad_mcp.bridge.socket.SocketBridge", return_value=bridge),
+        ):
+            async with server_module.lifespan(MagicMock()):
+                assert await server_module.get_bridge() is bridge
+        bridge.disconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_embedded_mode_initialization(self):
         """Should initialize embedded bridge in embedded mode."""
         import freecad_mcp.server as server_module

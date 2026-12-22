@@ -8,6 +8,8 @@
   IFC2X3 and add existing IFC files as fixed shapes. They need the workbench with
   the BIM addition and FreeCAD 26.3.
 - `FREECAD_TOOL_GROUPS` limits which tools the server offers.
+- In socket mode the server starts without FreeCAD and connects at the first
+  request, so the order in which you start them no longer matters.
 
 ## Version 0.8.1 (2026-12-16)
 

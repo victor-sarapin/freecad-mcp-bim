@@ -182,8 +182,15 @@ async def lifespan(_server: MCPServer[Any]) -> AsyncIterator[None]:
             "Using socket bridge: %s:%d", config.socket_host, config.socket_port
         )
 
-    await _bridge.connect()
-    logger.info("FreeCAD bridge connected")
+    # A client starts this server once and may never retry, so do not exit when
+    # FreeCAD is not running yet: the socket bridge connects again on each request.
+    try:
+        await _bridge.connect()
+        logger.info("FreeCAD bridge connected")
+    except ConnectionError as e:
+        if config.mode != FreecadMode.SOCKET:
+            raise
+        logger.warning("%s. Tools work once FreeCAD and its bridge run.", e)
 
     # Log FreeCAD version
     try:

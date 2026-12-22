@@ -216,7 +216,11 @@ class SocketBridge(FreecadBridge):
                 await self._open_streams()
             except Exception as e:
                 await self.disconnect()
-                msg = "Not connected to socket server"
+                msg = (
+                    "Not connected to socket server. Start FreeCAD, choose the "
+                    "Robust MCP Bridge workbench, click Start MCP Bridge, then "
+                    "call the tool again"
+                )
                 raise ConnectionError(msg) from e
 
     async def _reconnect_before_deadline(self, deadline: float) -> None:
